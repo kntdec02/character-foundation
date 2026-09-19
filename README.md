@@ -1,6 +1,6 @@
 # Rosalie Blackwood — Anime-Style Third-Person Character Base
 
-A stylized anime 3D character for Godot 4.x, set up as a **base for third-person
+A stylized anime 3D character for Godot 4.7, set up as a **base for third-person
 games**. Includes two custom shaders, LOD support, procedural hair physics,
 a locomotion animation set with footstep audio, facial expressions with
 procedural blinking, eye jitter, and a configurable third-person camera
@@ -31,7 +31,7 @@ and controller.
 
 ## Requirements
 
-- **Godot 4.4 or newer** (uses `SkeletonModifier3D`, `LookAtModifier3D`, `ModifierBoneTarget3D`).
+- **Godot 4.7 or newer** (uses `SkeletonModifier3D`, `LookAtModifier3D`, `ModifierBoneTarget3D`).
 - No external dependencies beyond the bundled WiggleBone addon.
 
 ---
