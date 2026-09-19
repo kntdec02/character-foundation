@@ -80,31 +80,6 @@ All other inputs are read through named actions — create them in
 **Mouse:** move to look, wheel to zoom.
 **Deadzone:** `0.2` for all actions.
 
----
-
-## Project Structure
-res://
-├── addons/wigglebone/ # MIT-licensed hair physics addon
-├── assets/Rosalie_Blackwood/
-│ ├── animation/ # Locomotion animations
-│ ├── materials/
-│ ├── resources/ # Transition resources (.tres)
-│ ├── scripts/ # AnimationStateMachine, Transition, etc.
-│ ├── shaders/ # Two custom shaders
-│ ├── sound/ # Footstep audio
-│ ├── textures/
-│ └── Rosalie Blackwood.glb
-├── scenes/
-│ ├── character_body.tscn # CharacterBody3D + camera + collision
-│ └── rosalie_blackwood.tscn # Inherited scene from the .glb
-├── scripts/
-│ └── player_controller.gd
-├── icon.svg
-├── LICENSE
-└── README.md
-
----
-
 ## Settings Reference
 
 ### `player_controller.gd`
