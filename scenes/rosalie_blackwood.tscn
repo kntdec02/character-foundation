@@ -1,0 +1,2262 @@
+[gd_scene format=3 uid="uid://ds8wfoth7uqv4"]
+
+[ext_resource type="PackedScene" uid="uid://ca15c76k3ux1o" path="res://assets/Rosalie_Blackwood/Rosalie Blackwood.glb" id="1_driun"]
+[ext_resource type="Material" uid="uid://c7eg1myx0a6bb" path="res://assets/Rosalie_Blackwood/materials/Face_Skin_Material.tres" id="2_8747x"]
+[ext_resource type="Script" uid="uid://6fgx73tctu5v" path="res://addons/wigglebone/wiggle_rotation_modifier_3d.gd" id="7_trway"]
+[ext_resource type="Resource" uid="uid://dhpbmr8csspqy" path="res://assets/Rosalie_Blackwood/resources/Hair_Wiggle.tres" id="8_cd8ts"]
+[ext_resource type="Script" uid="uid://0ao00kvfj3xh" path="res://addons/wigglebone/wiggle_rotation_properties_3d.gd" id="8_nugfr"]
+[ext_resource type="Resource" uid="uid://n65acnsqes8t" path="res://assets/Rosalie_Blackwood/resources/Fringe_Wiggle.tres" id="10_18ur4"]
+[ext_resource type="Resource" uid="uid://cy6xbfba5t0fm" path="res://assets/Rosalie_Blackwood/resources/Belt_Wiggle.tres" id="11_18ur4"]
+[ext_resource type="Script" uid="uid://cu7klm6ckjl7c" path="res://addons/wigglebone/wiggle_position_modifier_3d.gd" id="11_8747x"]
+[ext_resource type="Script" uid="uid://bql827mr5257k" path="res://scripts/FaceAnimator.gd" id="12_b4sqd"]
+[ext_resource type="Script" uid="uid://drby2y6p2e1rv" path="res://scripts/AnimationStateMachine.gd" id="12_cd8ts"]
+[ext_resource type="Script" uid="uid://btvj2gpi4b4s3" path="res://scripts/Transition.gd" id="13_18ur4"]
+[ext_resource type="Resource" uid="uid://cq2couo6dds1b" path="res://assets/Rosalie_Blackwood/resources/Breast_Wiggle.tres" id="13_8747x"]
+[ext_resource type="Script" uid="uid://b1v7teteg3gbv" path="res://scripts/EyeJitterModifier.gd" id="13_cpci4"]
+[ext_resource type="Resource" uid="uid://cekyyv4obsdwa" path="res://assets/Rosalie_Blackwood/resources/Skirt_Base_Wiggle.tres" id="14_cpci4"]
+[ext_resource type="Resource" uid="uid://dbkhn68p7uu36" path="res://assets/Rosalie_Blackwood/resources/Skirt_Middle_Wiggle.tres" id="15_0q5av"]
+[ext_resource type="Resource" uid="uid://cai5brlb0vwn2" path="res://assets/Rosalie_Blackwood/resources/Skirt_Wiggle.tres" id="16_omeyd"]
+[ext_resource type="AudioStream" uid="uid://bgqcgmj7dm38j" path="res://assets/Rosalie_Blackwood/resources/Footstep_Stream_Randomizer.tres" id="17_omeyd"]
+
+[sub_resource type="Resource" id="Resource_yf5fn"]
+script = ExtResource("8_nugfr")
+spring_freq = 2.5
+angular_damp = 6.0
+metadata/_custom_type_script = "uid://0ao00kvfj3xh"
+
+[sub_resource type="Curve" id="Curve_0q5av"]
+_data = [Vector2(0, 0.8527131), 0.0, 0.0, 0, 0, Vector2(1, 0.31782943), 0.0, 0.0, 0, 0]
+point_count = 2
+
+[sub_resource type="Resource" id="Resource_tjsri"]
+script = ExtResource("13_18ur4")
+xfade_time = 0.2
+metadata/_custom_type_script = "uid://btvj2gpi4b4s3"
+
+[sub_resource type="Resource" id="Resource_vrpfr"]
+script = ExtResource("13_18ur4")
+xfade_time = 0.1
+at_end = true
+metadata/_custom_type_script = "uid://btvj2gpi4b4s3"
+
+[sub_resource type="Resource" id="Resource_f5vmy"]
+script = ExtResource("13_18ur4")
+xfade_time = 0.2
+at_end = true
+metadata/_custom_type_script = "uid://btvj2gpi4b4s3"
+
+[sub_resource type="Resource" id="Resource_wf4jp"]
+script = ExtResource("13_18ur4")
+xfade_time = 0.2
+at_end = true
+metadata/_custom_type_script = "uid://btvj2gpi4b4s3"
+
+[sub_resource type="Resource" id="Resource_1nbmg"]
+script = ExtResource("13_18ur4")
+xfade_time = 0.2
+at_end = true
+metadata/_custom_type_script = "uid://btvj2gpi4b4s3"
+
+[sub_resource type="Resource" id="Resource_7524x"]
+script = ExtResource("13_18ur4")
+xfade_time = 0.2
+metadata/_custom_type_script = "uid://btvj2gpi4b4s3"
+
+[sub_resource type="Resource" id="Resource_ql7fg"]
+script = ExtResource("13_18ur4")
+xfade_time = 0.4
+metadata/_custom_type_script = "uid://btvj2gpi4b4s3"
+
+[node name="Rosalie Blackwood" unique_id=1206269100 instance=ExtResource("1_driun")]
+
+[node name="Skeleton3D" parent="Armature" parent_id_path=PackedInt32Array(2136602004) index="0" unique_id=944242521]
+animate_physical_bones = false
+
+[node name="Body_Highpoly" parent="Armature/Skeleton3D" index="0" unique_id=457902332]
+visibility_range_end = 5.0
+visibility_range_end_margin = 0.5
+surface_material_override/2 = ExtResource("2_8747x")
+
+[node name="Cloth_Highpoly" parent="Armature/Skeleton3D" index="1" unique_id=417863958]
+visibility_range_end = 5.0
+visibility_range_end_margin = 0.5
+
+[node name="Cloth_Highpoly_001" parent="Armature/Skeleton3D" index="2" unique_id=268609218]
+visibility_range_end = 5.0
+visibility_range_end_margin = 0.5
+
+[node name="Cloth_Highpoly_002" parent="Armature/Skeleton3D" index="3" unique_id=177461370]
+visibility_range_end = 5.0
+visibility_range_end_margin = 0.5
+
+[node name="Cloth_Highpoly_003" parent="Armature/Skeleton3D" index="4" unique_id=27744609]
+visibility_range_end = 5.0
+visibility_range_end_margin = 0.5
+
+[node name="Cloth_Highpoly_004" parent="Armature/Skeleton3D" index="5" unique_id=1466429103]
+visibility_range_end = 5.0
+visibility_range_end_margin = 0.5
+
+[node name="Cloth_Highpoly_005" parent="Armature/Skeleton3D" index="6" unique_id=1400622371]
+visibility_range_end = 5.0
+visibility_range_end_margin = 0.5
+
+[node name="Cloth_Highpoly_006" parent="Armature/Skeleton3D" index="7" unique_id=669129856]
+visibility_range_end = 5.0
+visibility_range_end_margin = 0.5
+
+[node name="Cloth_Highpoly_007" parent="Armature/Skeleton3D" index="8" unique_id=1661032052]
+transform = Transform3D(0.99999994, 0, 0, 0, 0.99999994, 0, 0, 0, 1, 0, 0, 0)
+visibility_range_end = 5.0
+visibility_range_end_margin = 0.5
+
+[node name="Cloth_Highpoly_008" parent="Armature/Skeleton3D" index="9" unique_id=1020076193]
+visibility_range_end = 5.0
+visibility_range_end_margin = 0.5
+
+[node name="Cloth_Highpoly_009" parent="Armature/Skeleton3D" index="10" unique_id=241048190]
+visibility_range_end = 5.0
+visibility_range_end_margin = 0.5
+
+[node name="Cloth_Highpoly_010" parent="Armature/Skeleton3D" index="11" unique_id=896012870]
+visibility_range_end = 5.0
+visibility_range_end_margin = 0.5
+
+[node name="Cloth_Highpoly_011" parent="Armature/Skeleton3D" index="12" unique_id=1578808563]
+visibility_range_end = 5.0
+visibility_range_end_margin = 0.5
+
+[node name="Cloth_Highpoly_012" parent="Armature/Skeleton3D" index="13" unique_id=1863781197]
+visibility_range_end = 5.0
+visibility_range_end_margin = 0.5
+
+[node name="Hair_Highpoly" parent="Armature/Skeleton3D" index="14" unique_id=288936328]
+visibility_range_end = 5.0
+visibility_range_end_margin = 0.5
+
+[node name="WiggleRotationLock_L_1_1" type="SkeletonModifier3D" parent="Armature/Skeleton3D" index="15" unique_id=725458627]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.8646647, 0.44169283, 0.2392961, -0.45086148, -0.8923945, 0.018053982, 0.22152077, -0.092278756, 0.970764, 0.08690227, 1.5889894, -0.011084121)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Hair.L"
+properties = ExtResource("8_cd8ts")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationLock_L_1_2" type="SkeletonModifier3D" parent="Armature/Skeleton3D" index="16" unique_id=1587568924]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.78597987, 0.5515786, 0.2792817, -0.6170612, -0.7277952, -0.29919887, 0.038228467, -0.40749785, 0.91238916, 0.17838477, 1.4041587, -0.03019672)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Hair.L.001"
+properties = ExtResource("8_cd8ts")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationLock_L_1_3" type="SkeletonModifier3D" parent="Armature/Skeleton3D" index="17" unique_id=1324293893]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.99769604, -0.008158132, 0.067361, 0.003060855, -0.9971325, -0.075416476, 0.06778321, -0.07503615, 0.99485934, 0.27866486, 1.2718414, -0.10428213)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Hair.L.002"
+properties = ExtResource("8_cd8ts")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationLock_L_2_1" type="SkeletonModifier3D" parent="Armature/Skeleton3D" index="18" unique_id=627452481]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.7408861, 0.20180199, 0.6405967, -0.2742995, -0.96152174, -0.014342312, 0.61305326, -0.18634135, 0.7677319, 0.081707805, 1.590254, -0.069447145)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Hair.L.003"
+properties = ExtResource("8_cd8ts")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationLock_L_2_2" type="SkeletonModifier3D" parent="Armature/Skeleton3D" index="19" unique_id=1115913235]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.67029625, 0.34285924, 0.6581431, -0.52599293, -0.84509796, -0.095452026, 0.52346885, -0.4101594, 0.74680704, 0.120853044, 1.4037396, -0.105593316)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Hair.L.004"
+properties = ExtResource("8_cd8ts")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationLock_L_2_3" type="SkeletonModifier3D" parent="Armature/Skeleton3D" index="20" unique_id=1634283681]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.6943592, 0.006825771, 0.7195975, -0.03511186, -0.9990704, -0.024403058, 0.718762, -0.042210534, 0.69395286, 0.1774683, 1.2641909, -0.17332172)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Hair.L.05"
+properties = SubResource("Resource_yf5fn")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationLock_L_3_1" type="SkeletonModifier3D" parent="Armature/Skeleton3D" index="21" unique_id=943027688]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.37066078, 0.10942975, 0.922299, -0.2565489, -0.96644634, 0.011563853, 0.89261794, -0.23232856, 0.38629803, 0.031191884, 1.5902535, -0.10970645)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Hair.L.006"
+properties = ExtResource("8_cd8ts")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationLock_L_3_2" type="SkeletonModifier3D" parent="Armature/Skeleton3D" index="22" unique_id=467619061]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.35031798, 0.1817713, 0.9188224, -0.36327815, -0.9305485, 0.045584477, 0.8632954, -0.31781942, 0.3920214, 0.05186557, 1.4076707, -0.15359841)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Hair.L.007"
+properties = ExtResource("8_cd8ts")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationLock_L_3_3" type="SkeletonModifier3D" parent="Armature/Skeleton3D" index="23" unique_id=912029457]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.36638853, 0.043424048, 0.9294469, -0.09751862, -0.9951857, 0.008053351, 0.9253227, -0.087687984, 0.3688592, 0.08130711, 1.2569493, -0.20507576)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Hair.L.008"
+properties = ExtResource("8_cd8ts")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationLock_C_1" type="SkeletonModifier3D" parent="Armature/Skeleton3D" index="24" unique_id=1762987974]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(1, -2.8142498e-18, 5.750444e-18, -4.0816954e-18, -0.97222024, 0.23400341, 4.932083e-18, -0.23400341, -0.9722202, -5.1796766e-17, 1.5902535, -0.113271505)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Hair"
+properties = ExtResource("8_cd8ts")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationLock_C_2" type="SkeletonModifier3D" parent="Armature/Skeleton3D" index="25" unique_id=337784850]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(0.99989945, 1.4901161e-08, -0.01418185, 0.0052471887, -0.9290188, 0.36995512, -0.013175242, -0.36999202, -0.9289284, -5.232411e-17, 1.4080759, -0.15711977)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Hair.001"
+properties = ExtResource("8_cd8ts")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationLock_C_3" type="SkeletonModifier3D" parent="Armature/Skeleton3D" index="26" unique_id=1241446841]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(0.999368, 8.8475645e-09, -0.035547204, 0.0024574678, -0.99759245, 0.06908861, -0.035461724, -0.06913096, -0.9969649, 4.5360533e-09, 1.2451899, -0.22199078)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Hair.002"
+properties = ExtResource("8_cd8ts")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationLock_R_1_1" type="SkeletonModifier3D" parent="Armature/Skeleton3D" index="27" unique_id=222036980]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.8646647, -0.44169256, -0.2392961, 0.45086122, -0.8923945, 0.018053934, -0.22152077, -0.09227874, 0.970764, -0.08690227, 1.5889894, -0.011084121)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Hair.R"
+properties = ExtResource("8_cd8ts")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationLock_R_1_2" type="SkeletonModifier3D" parent="Armature/Skeleton3D" index="28" unique_id=1919462361]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.7859796, -0.5515789, -0.27928144, 0.61706144, -0.72779495, -0.2991987, -0.0382282, -0.40749764, 0.9123893, -0.17838472, 1.4041587, -0.030196717)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Hair.R.001"
+properties = ExtResource("8_cd8ts")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationLock_R_1_3" type="SkeletonModifier3D" parent="Armature/Skeleton3D" index="29" unique_id=798401350]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.997696, 0.008158252, -0.06736061, -0.0030609593, -0.9971324, -0.075416446, -0.067782894, -0.07503615, 0.99485934, -0.2786649, 1.2718414, -0.10428209)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Hair.R.002"
+properties = ExtResource("8_cd8ts")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationLock_R_2_1" type="SkeletonModifier3D" parent="Armature/Skeleton3D" index="30" unique_id=2067989507]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.7408861, -0.20180206, -0.6405967, 0.27429956, -0.96152174, -0.0143422745, -0.61305326, -0.18634135, 0.7677319, -0.081707805, 1.590254, -0.069447145)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Hair.R.003"
+properties = ExtResource("8_cd8ts")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationLock_R_2_2" type="SkeletonModifier3D" parent="Armature/Skeleton3D" index="31" unique_id=1274285265]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.6702962, -0.3428595, -0.6581431, 0.52599335, -0.8450977, -0.09545204, -0.52346873, -0.41015962, 0.74680704, -0.12085305, 1.4037396, -0.105593316)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Hair.R.004"
+properties = ExtResource("8_cd8ts")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationLock_R_2_3" type="SkeletonModifier3D" parent="Armature/Skeleton3D" index="32" unique_id=1408424239]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.69439137, -0.0058632195, -0.71957487, 0.030043546, -0.99931616, -0.020848908, -0.7189606, -0.036095545, 0.69409215, -0.17746836, 1.264191, -0.17332175)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Hair.R.05"
+properties = ExtResource("8_cd8ts")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationLock_R_3_1" type="SkeletonModifier3D" parent="Armature/Skeleton3D" index="33" unique_id=519148736]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.37066078, -0.10942983, -0.922299, 0.25654897, -0.96644634, 0.011563913, -0.89261794, -0.23232861, 0.38629803, -0.031191884, 1.5902535, -0.10970645)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Hair.R.006"
+properties = ExtResource("8_cd8ts")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationLock_R_3_2" type="SkeletonModifier3D" parent="Armature/Skeleton3D" index="34" unique_id=1963797335]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.35031798, -0.18177116, -0.91882247, 0.36327806, -0.9305485, 0.045584377, -0.8632954, -0.31781942, 0.3920213, -0.051865585, 1.4076707, -0.15359843)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Hair.R.007"
+properties = ExtResource("8_cd8ts")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationLock_R_3_3" type="SkeletonModifier3D" parent="Armature/Skeleton3D" index="35" unique_id=254351422]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.36638847, -0.043424178, -0.9294469, 0.09751877, -0.9951856, 0.008053444, -0.9253227, -0.08768815, 0.36885917, -0.081307106, 1.2569493, -0.20507577)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Hair.R.008"
+properties = ExtResource("8_cd8ts")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationHolster_2" type="SkeletonModifier3D" parent="Armature/Skeleton3D" index="36" unique_id=1322723574]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(0.7384734, 0.66542125, -0.10895674, 0.6731738, -0.71830666, 0.17570588, 0.038654063, -0.20310092, -0.9783943, 0.12463054, 1.1421325, 0.0069377795)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Holster.001"
+properties = ExtResource("11_18ur4")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationHolster_3" type="SkeletonModifier3D" parent="Armature/Skeleton3D" index="37" unique_id=949101141]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(0.707421, 0.68437517, -0.17659678, 0.70623595, -0.69435984, 0.13818651, -0.028050262, -0.22247498, -0.9745346, 0.14073071, 1.1247528, 0.002023663)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Holster.002"
+properties = ExtResource("11_18ur4")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WigglePositionBreast_L" type="SkeletonModifier3D" parent="Armature/Skeleton3D" index="38" unique_id=2098457598]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(0.8567967, 0.4636258, 0.22572228, 0.23232454, 0.04371907, -0.9716554, -0.46035272, 0.88495153, -0.0702533, 0.043228533, 1.3164282, 0.05517549)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("11_8747x")
+bone_name = "Breast.L"
+properties = ExtResource("13_8747x")
+metadata/_custom_type_script = "uid://cu7klm6ckjl7c"
+
+[node name="WigglePositionBreast_R" type="SkeletonModifier3D" parent="Armature/Skeleton3D" index="39" unique_id=132150035]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(0.8567967, -0.4636258, -0.22572231, -0.23232457, 0.043719187, -0.97165525, 0.46035275, 0.8849516, -0.07025316, -0.043228567, 1.3164281, 0.055175498)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("11_8747x")
+bone_name = "Breast.R"
+properties = ExtResource("13_8747x")
+metadata/_custom_type_script = "uid://cu7klm6ckjl7c"
+
+[node name="WiggleRotationSkirt_1" type="SkeletonModifier3D" parent="Armature/Skeleton3D" index="40" unique_id=633164682]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(0.0035569072, 0.0014136434, -0.99999267, 0.7017664, -0.7124056, 0.0014890651, -0.71239823, -0.7017665, -0.0035259863, 1.323489e-23, 1.1322415, -0.06767629)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Skirt"
+properties = ExtResource("14_cpci4")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationSkirt_2" type="SkeletonModifier3D" parent="Armature/Skeleton3D" index="41" unique_id=553327123]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(0.011489821, 0.00021538718, -0.99993396, 0.35559377, -0.9346326, 0.0038846815, -0.9345699, -0.35561493, -0.010815329, 0.00017634004, 1.0433748, -0.15521578)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Skirt.001"
+properties = ExtResource("15_0q5av")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationSkirt_3" type="SkeletonModifier3D" parent="Armature/Skeleton3D" index="42" unique_id=586214376]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.0012906892, 5.7458412e-05, -0.9999991, 0.68481845, -0.7287133, -0.0009257344, -0.7287124, -0.684819, 0.0009012129, 0.00025706447, 0.6930851, -0.2884962)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Skirt.002"
+properties = ExtResource("16_omeyd")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationSkirt_L_1" type="SkeletonModifier3D" parent="Armature/Skeleton3D" index="43" unique_id=1763012592]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.16242099, 0.5074528, -0.84623355, 0.7301562, -0.5150483, -0.44899586, -0.6636953, -0.69080883, -0.2868651, 0.04667867, 1.1322417, -0.049001824)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Skirt.L"
+properties = ExtResource("14_cpci4")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationSkirt_L_2" type="SkeletonModifier3D" parent="Armature/Skeleton3D" index="44" unique_id=25468917]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(0.034179382, 0.24294011, -0.9694388, 0.23794022, -0.9440918, -0.22819918, -0.970678, -0.22286847, -0.090073764, 0.11886464, 1.0589752, -0.14727049)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Skirt.L.001"
+properties = ExtResource("15_0q5av")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationSkirt_L_3" type="SkeletonModifier3D" parent="Armature/Skeleton3D" index="45" unique_id=2088629711]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.050154753, 0.42715406, -0.9027865, 0.5275347, -0.75620997, -0.38710868, -0.8480515, -0.49566635, -0.1874111, 0.2084015, 0.71102524, -0.22940987)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Skirt.L.002"
+properties = ExtResource("16_omeyd")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationSkirt_L_4" type="SkeletonModifier3D" parent="Armature/Skeleton3D" index="46" unique_id=1580118899]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(0.026554585, 0.6632117, -0.7479607, 0.22786814, -0.73254204, -0.6414502, -0.97332984, -0.1534029, -0.17057714, 0.10561061, 1.1290331, -0.017897867)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Skirt.L.003"
+properties = ExtResource("14_cpci4")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationSkirt_L_5" type="SkeletonModifier3D" parent="Armature/Skeleton3D" index="47" unique_id=1223496429]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(0.104709186, 0.4214678, -0.9007779, 0.019424867, -0.9064509, -0.42186415, -0.9943132, 0.026675623, -0.1031007, 0.18617943, 1.0400418, -0.036533706)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Skirt.L.004"
+properties = ExtResource("15_0q5av")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationSkirt_L_6" type="SkeletonModifier3D" parent="Armature/Skeleton3D" index="48" unique_id=993680466]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(0.06905514, 0.66256654, -0.7458129, 0.18792564, -0.74285287, -0.6425368, -0.9797527, -0.09578684, -0.17581108, 0.34451443, 0.69951093, -0.026512336)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Skirt.L.005"
+properties = ExtResource("16_omeyd")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationSkirt_R_1" type="SkeletonModifier3D" parent="Armature/Skeleton3D" index="49" unique_id=1808920480]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.16242123, -0.50745183, 0.84623396, -0.73015636, -0.5150484, -0.44899535, 0.66369486, -0.6908094, -0.2868644, -0.04667867, 1.1322417, -0.049001824)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Skirt.R"
+properties = ExtResource("14_cpci4")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationSkirt_R_2" type="SkeletonModifier3D" parent="Armature/Skeleton3D" index="50" unique_id=867638739]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(0.03418026, -0.24294007, 0.9694388, -0.23793986, -0.94409186, -0.22819896, 0.97067785, -0.2228683, -0.09007457, -0.11886449, 1.0589752, -0.14727052)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Skirt.R.001"
+properties = ExtResource("15_0q5av")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationSkirt_R_3" type="SkeletonModifier3D" parent="Armature/Skeleton3D" index="51" unique_id=56589216]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.050154682, -0.4271543, 0.9027867, -0.5275345, -0.75620997, -0.38710898, 0.84805137, -0.49566635, -0.18741131, -0.20840143, 0.711025, -0.22940987)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Skirt.R.002"
+properties = ExtResource("16_omeyd")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationSkirt_R_4" type="SkeletonModifier3D" parent="Armature/Skeleton3D" index="52" unique_id=1456690328]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(0.026554346, -0.6632109, 0.7479613, -0.22786748, -0.7325427, -0.6414496, 0.9733298, -0.1534028, -0.17057642, -0.10561061, 1.1290331, -0.017897867)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Skirt.R.003"
+properties = ExtResource("14_cpci4")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationSkirt_R_5" type="SkeletonModifier3D" parent="Armature/Skeleton3D" index="53" unique_id=1367447045]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(0.10470995, -0.42146778, 0.9007777, -0.019424915, -0.90645087, -0.42186415, 0.99431276, 0.026675731, -0.10310145, -0.18617938, 1.0400417, -0.03653368)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Skirt.R.004"
+properties = ExtResource("15_0q5av")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationSkirt_R_6" type="SkeletonModifier3D" parent="Armature/Skeleton3D" index="54" unique_id=2144752014]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(0.06905569, -0.6625662, 0.745813, -0.18792559, -0.7428531, -0.6425364, 0.97975224, -0.09578665, -0.17581144, -0.3445142, 0.6995108, -0.026512275)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Skirt.R.005"
+properties = ExtResource("16_omeyd")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="SpringBoneFringe" type="SpringBoneSimulator3D" parent="Armature/Skeleton3D" index="55" unique_id=286682790]
+setting_count = 2
+settings/0/root_bone_name = "Fringe.L"
+settings/0/root_bone = 66
+settings/0/end_bone_name = "Fringe.L.002"
+settings/0/end_bone = 68
+settings/0/extend_end_bone = false
+settings/0/center_from = 1
+settings/0/center_node = NodePath("../..")
+settings/0/individual_config = false
+settings/0/rotation_axis = 3
+settings/0/radius/value = 0.032
+settings/0/radius/damping_curve = SubResource("Curve_0q5av")
+settings/0/stiffness/value = 1.0
+settings/0/stiffness/damping_curve = null
+settings/0/drag/value = 1.0
+settings/0/drag/damping_curve = null
+settings/0/gravity/value = 0.2
+settings/0/gravity/damping_curve = null
+settings/0/gravity/direction = Vector3(0, -1, 0)
+settings/0/joints/0/bone_name = "Fringe.L"
+settings/0/joints/0/bone = 66
+settings/0/joints/1/bone_name = "Fringe.L.001"
+settings/0/joints/1/bone = 67
+settings/0/joints/2/bone_name = "Fringe.L.002"
+settings/0/joints/2/bone = 68
+settings/0/enable_all_child_collisions = true
+settings/0/exclude_collision_count = 0
+settings/1/root_bone_name = "Fringe.R"
+settings/1/root_bone = 69
+settings/1/end_bone_name = "Fringe.R.002"
+settings/1/end_bone = 71
+settings/1/extend_end_bone = false
+settings/1/center_from = 1
+settings/1/center_node = NodePath("../..")
+settings/1/individual_config = false
+settings/1/rotation_axis = 3
+settings/1/radius/value = 0.032
+settings/1/radius/damping_curve = SubResource("Curve_0q5av")
+settings/1/stiffness/value = 1.0
+settings/1/stiffness/damping_curve = null
+settings/1/drag/value = 1.0
+settings/1/drag/damping_curve = null
+settings/1/gravity/value = 0.2
+settings/1/gravity/damping_curve = null
+settings/1/gravity/direction = Vector3(0, -1, 0)
+settings/1/joints/0/bone_name = "Fringe.R"
+settings/1/joints/0/bone = 69
+settings/1/joints/1/bone_name = "Fringe.R.001"
+settings/1/joints/1/bone = 70
+settings/1/joints/2/bone_name = "Fringe.R.002"
+settings/1/joints/2/bone = 71
+settings/1/enable_all_child_collisions = true
+settings/1/exclude_collision_count = 0
+
+[node name="SpringBoneCollisionPlane3D" type="SpringBoneCollisionPlane3D" parent="Armature/Skeleton3D/SpringBoneFringe" index="0" unique_id=1114577649]
+transform = Transform3D(1, -4.1927228e-23, -1.1728136e-22, -7.940934e-23, 0.51963484, -0.8543885, 2.646978e-23, 0.85438836, 0.5196347, 1.5892989e-16, 1.3829829, 0.09251924)
+bone_name = "Ribcage"
+bone = 60
+position_offset = Vector3(0, 0.138, 0.088)
+rotation_offset = Quaternion(0.701, 0, 0, 1)
+
+[node name="SpringBoneCollisionCapsule3D" type="SpringBoneCollisionCapsule3D" parent="Armature/Skeleton3D/SpringBoneFringe" index="1" unique_id=379251727]
+transform = Transform3D(1, 2.4684884e-22, -1.4334867e-22, -1.9898768e-22, 0.96153903, 0.2746133, 1.3533367e-22, -0.27461326, 0.961539, 1.5892988e-16, 1.5729997, -0.028947612)
+bone_name = "Head"
+bone = 64
+position_offset = Vector3(0, 0.04, -0.028)
+rotation_offset = Quaternion(-0.14, 0, 0, 1)
+radius = 0.09
+height = 0.303
+
+[node name="LookAtHead" type="LookAtModifier3D" parent="Armature/Skeleton3D" index="56" unique_id=322972471]
+bone_name = "Head"
+bone = 64
+origin_offset = Vector3(0, 0.1, 0)
+duration = 0.6
+transition_type = 1
+ease_type = 2
+use_angle_limitation = true
+symmetry_limitation = true
+primary_limit_angle = 6.2831855
+primary_damp_threshold = 1.0
+secondary_limit_angle = 0.6981317
+secondary_damp_threshold = 1.0
+
+[node name="LookAtLeftEye" type="LookAtModifier3D" parent="Armature/Skeleton3D" index="57" unique_id=630081403]
+bone_name = "Mch_Eye.L"
+bone = 93
+forward_axis = 2
+primary_rotation_axis = 2
+origin_offset = Vector3(0.035, 0.04, 0)
+duration = 0.2
+use_angle_limitation = true
+symmetry_limitation = false
+primary_positive_limit_angle = 0.17453292
+primary_positive_damp_threshold = 1.0
+primary_negative_limit_angle = 0.2617994
+primary_negative_damp_threshold = 1.0
+secondary_positive_limit_angle = 0.10471976
+secondary_positive_damp_threshold = 1.0
+secondary_negative_limit_angle = 0.12217305
+secondary_negative_damp_threshold = 1.0
+
+[node name="LookAtRightEye" type="LookAtModifier3D" parent="Armature/Skeleton3D" index="58" unique_id=158383915]
+bone_name = "Mch_Eye.R"
+bone = 94
+forward_axis = 2
+primary_rotation_axis = 2
+origin_offset = Vector3(-0.035, 0.04, 0)
+duration = 0.2
+use_angle_limitation = true
+symmetry_limitation = false
+primary_positive_limit_angle = 0.17453292
+primary_positive_damp_threshold = 1.0
+primary_negative_limit_angle = 0.2617994
+primary_negative_damp_threshold = 1.0
+secondary_positive_limit_angle = 0.10471976
+secondary_positive_damp_threshold = 1.0
+secondary_negative_limit_angle = 0.12217305
+secondary_negative_damp_threshold = 1.0
+
+[node name="FaceAnimator" type="Node3D" parent="Armature/Skeleton3D" index="59" unique_id=1883984610]
+script = ExtResource("12_b4sqd")
+skeleton_path = NodePath("..")
+idle_time_min = 2.0
+idle_time_max = 8.0
+hold_time_max = 2.03
+double_blink_chance = 0.05
+patterns = {
+&"Happy": {
+&"duration_scale": 3.0,
+&"shapes": {
+&"Happy_Eyes": 0.75,
+&"Iris_Big": 0.475,
+&"Mounth_Smile": 0.738,
+&"Wide_Eyebrows": 0.563
+}
+},
+&"Squint": {
+&"duration_scale": 5.0,
+&"shapes": {
+&"Anger_Eyebrows": 0.363,
+&"Anger_Eyes": 0.388,
+&"Eyeshimmer": 0.182,
+&"Mounth_Default": 0.463
+}
+},
+&"Thoughtfulness": {
+&"duration_scale": 1.0,
+&"shapes": {
+&"Annoyance_Eyebrows": 0.35,
+&"Iris_Small": 0.525,
+&"Mounth_Default": 1.0,
+&"Sad_Eyes": 1.0
+}
+}
+}
+
+[node name="PointView" type="ModifierBoneTarget3D" parent="Armature/Skeleton3D" index="60" unique_id=519720033]
+transform = Transform3D(1, -2.2204431e-16, -1.1046701e-06, -1.1046701e-06, 2.4528586e-22, -1, 2.2204423e-16, 0.9999999, 2.019484e-28, 6.4339426e-16, 1.5678912, 1.0000001)
+bone_name = "Point_View"
+bone = 20
+
+[node name="EyeJitterModifier" type="SkeletonModifier3D" parent="Armature/Skeleton3D" index="61" unique_id=301212467]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("13_cpci4")
+eye_bones = Array[StringName]([&"Mch_Eye.L", &"Mch_Eye.R"])
+change_interval = 1.7
+metadata/_custom_type_script = "uid://b1v7teteg3gbv"
+
+[node name="Body_Lowpoly" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="0" unique_id=1054408153]
+visibility_range_begin = 4.5
+visibility_range_begin_margin = 0.5
+
+[node name="Cloth_Lowpoly" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="1" unique_id=837319618]
+visibility_range_begin = 4.5
+visibility_range_begin_margin = 0.5
+
+[node name="Cloth_Lowpoly_001" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="2" unique_id=862658081]
+visibility_range_begin = 4.5
+visibility_range_begin_margin = 0.5
+
+[node name="Cloth_Lowpoly_002" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="3" unique_id=855804887]
+visibility_range_begin = 4.5
+visibility_range_begin_margin = 0.5
+
+[node name="Cloth_Lowpoly_003" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="4" unique_id=1790239960]
+visibility_range_begin = 4.5
+visibility_range_begin_margin = 0.5
+
+[node name="Cloth_Lowpoly_004" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="5" unique_id=641987660]
+visibility_range_begin = 4.5
+visibility_range_begin_margin = 0.5
+
+[node name="Cloth_Lowpoly_005" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="6" unique_id=983478]
+visibility_range_begin = 4.5
+visibility_range_begin_margin = 0.5
+
+[node name="Cloth_Lowpoly_006" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="7" unique_id=1405045294]
+visibility_range_begin = 4.5
+visibility_range_begin_margin = 0.5
+
+[node name="Cloth_Lowpoly_007" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="8" unique_id=1192261165]
+visibility_range_begin = 4.5
+visibility_range_begin_margin = 0.5
+
+[node name="Cloth_Lowpoly_008" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="9" unique_id=93165671]
+visibility_range_begin = 4.5
+visibility_range_begin_margin = 0.5
+
+[node name="Cloth_Lowpoly_009" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="10" unique_id=962333443]
+visibility_range_begin = 4.5
+visibility_range_begin_margin = 0.5
+
+[node name="Cloth_Lowpoly_010" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="11" unique_id=351962360]
+visibility_range_begin = 4.5
+visibility_range_begin_margin = 0.5
+
+[node name="Cloth_Lowpoly_011" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="12" unique_id=425654159]
+visibility_range_begin = 4.5
+visibility_range_begin_margin = 0.5
+
+[node name="Cloth_Lowpoly_012" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="13" unique_id=348527446]
+visibility_range_begin = 4.5
+visibility_range_begin_margin = 0.5
+
+[node name="Hair_Lowpoly" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="14" unique_id=1495536443]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.0012531877, 0, -0.0007673502)
+visibility_range_begin = 4.5
+visibility_range_begin_margin = 0.5
+
+[node name="WiggleRotationLock_L_1_1" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="15" unique_id=1547529621]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.8646647, 0.44169283, 0.2392961, -0.45086148, -0.8923945, 0.018053982, 0.22152077, -0.092278756, 0.970764, 0.08690227, 1.5889894, -0.011084121)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Hair.L"
+properties = ExtResource("8_cd8ts")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationLock_L_1_2" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="16" unique_id=472935558]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.78597987, 0.5515786, 0.2792817, -0.6170612, -0.7277952, -0.29919887, 0.038228467, -0.40749785, 0.91238916, 0.17838477, 1.4041587, -0.03019672)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Hair.L.001"
+properties = ExtResource("8_cd8ts")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationLock_L_1_3" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="17" unique_id=835492650]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.99769604, -0.008158132, 0.067361, 0.003060855, -0.9971325, -0.075416476, 0.06778321, -0.07503615, 0.99485934, 0.27866486, 1.2718414, -0.10428213)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Hair.L.002"
+properties = ExtResource("8_cd8ts")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationLock_L_2_1" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="18" unique_id=1550528300]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.7408861, 0.20180199, 0.6405967, -0.2742995, -0.96152174, -0.014342312, 0.61305326, -0.18634135, 0.7677319, 0.081707805, 1.590254, -0.069447145)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Hair.L.003"
+properties = ExtResource("8_cd8ts")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationLock_L_2_2" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="19" unique_id=1558610807]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.67029625, 0.34285924, 0.6581431, -0.52599293, -0.84509796, -0.095452026, 0.52346885, -0.4101594, 0.74680704, 0.120853044, 1.4037396, -0.105593316)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Hair.L.004"
+properties = ExtResource("8_cd8ts")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationLock_L_2_3" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="20" unique_id=90472453]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.6943592, 0.006825771, 0.7195975, -0.03511186, -0.9990704, -0.024403058, 0.718762, -0.042210534, 0.69395286, 0.1774683, 1.2641909, -0.17332172)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Hair.L.05"
+properties = SubResource("Resource_yf5fn")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationLock_L_3_1" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="21" unique_id=918381898]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.37066078, 0.10942975, 0.922299, -0.2565489, -0.96644634, 0.011563853, 0.89261794, -0.23232856, 0.38629803, 0.031191884, 1.5902535, -0.10970645)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Hair.L.006"
+properties = ExtResource("8_cd8ts")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationLock_L_3_2" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="22" unique_id=2027421593]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.35031798, 0.1817713, 0.9188224, -0.36327815, -0.9305485, 0.045584477, 0.8632954, -0.31781942, 0.3920214, 0.05186557, 1.4076707, -0.15359841)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Hair.L.007"
+properties = ExtResource("8_cd8ts")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationLock_L_3_3" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="23" unique_id=2006241571]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.36638853, 0.043424048, 0.9294469, -0.09751862, -0.9951857, 0.008053351, 0.9253227, -0.087687984, 0.3688592, 0.08130711, 1.2569493, -0.20507576)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Hair.L.008"
+properties = ExtResource("8_cd8ts")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationLock_C_1" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="24" unique_id=1800873191]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(1, -2.8142498e-18, 5.750444e-18, -4.0816954e-18, -0.97222024, 0.23400341, 4.932083e-18, -0.23400341, -0.9722202, -5.1796766e-17, 1.5902535, -0.113271505)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Hair"
+properties = ExtResource("8_cd8ts")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationLock_C_2" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="25" unique_id=1518392204]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(0.99989945, 1.4901161e-08, -0.01418185, 0.0052471887, -0.9290188, 0.36995512, -0.013175242, -0.36999202, -0.9289284, -5.232411e-17, 1.4080759, -0.15711977)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Hair.001"
+properties = ExtResource("8_cd8ts")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationLock_C_3" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="26" unique_id=151517141]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(0.999368, 8.8475645e-09, -0.035547204, 0.0024574678, -0.99759245, 0.06908861, -0.035461724, -0.06913096, -0.9969649, 4.5360533e-09, 1.2451899, -0.22199078)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Hair.002"
+properties = ExtResource("8_cd8ts")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationLock_R_1_1" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="27" unique_id=2132810606]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.8646647, -0.44169256, -0.2392961, 0.45086122, -0.8923945, 0.018053934, -0.22152077, -0.09227874, 0.970764, -0.08690227, 1.5889894, -0.011084121)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Hair.R"
+properties = ExtResource("8_cd8ts")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationLock_R_1_2" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="28" unique_id=83319987]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.7859796, -0.5515789, -0.27928144, 0.61706144, -0.72779495, -0.2991987, -0.0382282, -0.40749764, 0.9123893, -0.17838472, 1.4041587, -0.030196717)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Hair.R.001"
+properties = ExtResource("8_cd8ts")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationLock_R_1_3" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="29" unique_id=1400136153]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.997696, 0.008158252, -0.06736061, -0.0030609593, -0.9971324, -0.075416446, -0.067782894, -0.07503615, 0.99485934, -0.2786649, 1.2718414, -0.10428209)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Hair.R.002"
+properties = ExtResource("8_cd8ts")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationLock_R_2_1" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="30" unique_id=1965310804]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.7408861, -0.20180206, -0.6405967, 0.27429956, -0.96152174, -0.0143422745, -0.61305326, -0.18634135, 0.7677319, -0.081707805, 1.590254, -0.069447145)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Hair.R.003"
+properties = ExtResource("8_cd8ts")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationLock_R_2_2" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="31" unique_id=1181688251]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.6702962, -0.3428595, -0.6581431, 0.52599335, -0.8450977, -0.09545204, -0.52346873, -0.41015962, 0.74680704, -0.12085305, 1.4037396, -0.105593316)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Hair.R.004"
+properties = ExtResource("8_cd8ts")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationLock_R_2_3" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="32" unique_id=426710019]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.69439137, -0.0058632195, -0.71957487, 0.030043546, -0.99931616, -0.020848908, -0.7189606, -0.036095545, 0.69409215, -0.17746836, 1.264191, -0.17332175)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Hair.R.05"
+properties = ExtResource("8_cd8ts")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationLock_R_3_1" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="33" unique_id=121022916]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.37066078, -0.10942983, -0.922299, 0.25654897, -0.96644634, 0.011563913, -0.89261794, -0.23232861, 0.38629803, -0.031191884, 1.5902535, -0.10970645)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Hair.R.006"
+properties = ExtResource("8_cd8ts")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationLock_R_3_2" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="34" unique_id=1409325820]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.35031798, -0.18177116, -0.91882247, 0.36327806, -0.9305485, 0.045584377, -0.8632954, -0.31781942, 0.3920213, -0.051865585, 1.4076707, -0.15359843)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Hair.R.007"
+properties = ExtResource("8_cd8ts")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationLock_R_3_3" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="35" unique_id=345717734]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.36638847, -0.043424178, -0.9294469, 0.09751877, -0.9951856, 0.008053444, -0.9253227, -0.08768815, 0.36885917, -0.081307106, 1.2569493, -0.20507577)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Hair.R.008"
+properties = ExtResource("8_cd8ts")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationFringe_L_1" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="36" unique_id=355729471]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.93782485, 0.2852472, 0.19778425, -0.27516782, -0.95826954, 0.07727847, 0.21157406, 0.0180498, 0.97717977, 0.0539659, 1.6410065, 0.05348841)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Fringe.L"
+properties = ExtResource("10_18ur4")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationFringe_L_2" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="37" unique_id=1671584581]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.9817914, -0.035226814, 0.18667862, 0.08119845, -0.9661696, 0.24473113, 0.17174262, 0.25543267, 0.9514349, 0.08501615, 1.5366949, 0.055453207)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Fringe.L.001"
+properties = ExtResource("10_18ur4")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationFringe_R_1" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="38" unique_id=811730300]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.96161556, -0.19603261, 0.192007, 0.21484546, -0.97314626, 0.082446575, 0.17068867, 0.120533735, 0.9779093, -0.06971639, 1.6500987, 0.046306707)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Fringe.R"
+properties = ExtResource("10_18ur4")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationFringe_R_2" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="39" unique_id=955403192]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.96771795, 0.13897355, 0.21024904, -0.049921583, -0.923383, 0.38057977, 0.24703087, 0.35779864, 0.9005131, -0.09139587, 1.5424773, 0.05963669)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Fringe.R.001"
+properties = ExtResource("10_18ur4")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationHolster_2" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="40" unique_id=758036975]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(0.7384734, 0.66542125, -0.10895674, 0.6731738, -0.71830666, 0.17570588, 0.038654063, -0.20310092, -0.9783943, 0.12463054, 1.1421325, 0.0069377795)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Holster.001"
+properties = ExtResource("11_18ur4")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationHolster_3" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="41" unique_id=1935316691]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(0.707421, 0.68437517, -0.17659678, 0.70623595, -0.69435984, 0.13818651, -0.028050262, -0.22247498, -0.9745346, 0.14073071, 1.1247528, 0.002023663)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Holster.002"
+properties = ExtResource("11_18ur4")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WigglePositionBreast_L" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="42" unique_id=758065643]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(0.8567967, 0.4636258, 0.22572228, 0.23232454, 0.04371907, -0.9716554, -0.46035272, 0.88495153, -0.0702533, 0.043228533, 1.3164282, 0.05517549)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("11_8747x")
+bone_name = "Breast.L"
+properties = ExtResource("13_8747x")
+metadata/_custom_type_script = "uid://cu7klm6ckjl7c"
+
+[node name="WigglePositionBreast_R" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="43" unique_id=1588293541]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(0.8567967, -0.4636258, -0.22572231, -0.23232457, 0.043719187, -0.97165525, 0.46035275, 0.8849516, -0.07025316, -0.043228567, 1.3164281, 0.055175498)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("11_8747x")
+bone_name = "Breast.R"
+properties = ExtResource("13_8747x")
+metadata/_custom_type_script = "uid://cu7klm6ckjl7c"
+
+[node name="WiggleRotationSkirt_1" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="44" unique_id=937110787]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(0.0035569072, 0.0014136434, -0.99999267, 0.7017664, -0.7124056, 0.0014890651, -0.71239823, -0.7017665, -0.0035259863, 1.323489e-23, 1.1322415, -0.06767629)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Skirt"
+properties = ExtResource("14_cpci4")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationSkirt_2" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="45" unique_id=1769127358]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(0.011489821, 0.00021538718, -0.99993396, 0.35559377, -0.9346326, 0.0038846815, -0.9345699, -0.35561493, -0.010815329, 0.00017634004, 1.0433748, -0.15521578)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Skirt.001"
+properties = ExtResource("15_0q5av")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationSkirt_3" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="46" unique_id=1729064695]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.0012906892, 5.7458412e-05, -0.9999991, 0.68481845, -0.7287133, -0.0009257344, -0.7287124, -0.684819, 0.0009012129, 0.00025706447, 0.6930851, -0.2884962)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Skirt.002"
+properties = ExtResource("16_omeyd")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationSkirt_L_1" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="47" unique_id=379435631]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.16242099, 0.5074528, -0.84623355, 0.7301562, -0.5150483, -0.44899586, -0.6636953, -0.69080883, -0.2868651, 0.04667867, 1.1322417, -0.049001824)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Skirt.L"
+properties = ExtResource("14_cpci4")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationSkirt_L_2" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="48" unique_id=1520611808]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(0.034179382, 0.24294011, -0.9694388, 0.23794022, -0.9440918, -0.22819918, -0.970678, -0.22286847, -0.090073764, 0.11886464, 1.0589752, -0.14727049)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Skirt.L.001"
+properties = ExtResource("15_0q5av")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationSkirt_L_3" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="49" unique_id=842120362]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.050154753, 0.42715406, -0.9027865, 0.5275347, -0.75620997, -0.38710868, -0.8480515, -0.49566635, -0.1874111, 0.2084015, 0.71102524, -0.22940987)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Skirt.L.002"
+properties = ExtResource("16_omeyd")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationSkirt_L_4" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="50" unique_id=1053934533]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(0.026554286, 0.66321135, -0.747961, 0.22786772, -0.73254234, -0.6414499, -0.9733299, -0.15340286, -0.17057654, 0.10561061, 1.1290331, -0.017897867)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Skirt.L.003"
+properties = ExtResource("14_cpci4")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationSkirt_L_5" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="51" unique_id=634560925]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(0.10470942, 0.4214679, -0.9007779, 0.019424971, -0.90645087, -0.4218642, -0.9943131, 0.026675653, -0.103100926, 0.18617955, 1.0400417, -0.03653372)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Skirt.L.004"
+properties = ExtResource("15_0q5av")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationSkirt_L_6" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="52" unique_id=1844488138]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(0.06905526, 0.66256654, -0.745813, 0.1879256, -0.7428529, -0.64253676, -0.9797527, -0.09578675, -0.17581108, 0.34451443, 0.69951093, -0.026512345)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Skirt.L.005"
+properties = ExtResource("16_omeyd")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationSkirt_R_1" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="53" unique_id=1450744087]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.16242123, -0.50745183, 0.84623396, -0.73015636, -0.5150484, -0.44899535, 0.66369486, -0.6908094, -0.2868644, -0.04667867, 1.1322417, -0.049001824)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Skirt.R"
+properties = ExtResource("14_cpci4")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationSkirt_R_2" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="54" unique_id=1053632662]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(0.03418026, -0.24294007, 0.9694388, -0.23793986, -0.94409186, -0.22819896, 0.97067785, -0.2228683, -0.09007457, -0.11886449, 1.0589752, -0.14727052)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Skirt.R.001"
+properties = ExtResource("15_0q5av")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationSkirt_R_3" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="55" unique_id=2006708976]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(-0.050154682, -0.4271543, 0.9027867, -0.5275345, -0.75620997, -0.38710898, 0.84805137, -0.49566635, -0.18741131, -0.20840143, 0.711025, -0.22940987)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Skirt.R.002"
+properties = ExtResource("16_omeyd")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationSkirt_R_4" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="56" unique_id=1268819068]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(0.026554346, -0.6632109, 0.7479613, -0.22786748, -0.7325427, -0.6414496, 0.9733298, -0.1534028, -0.17057642, -0.10561061, 1.1290331, -0.017897867)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Skirt.R.003"
+properties = ExtResource("14_cpci4")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationSkirt_R_5" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="57" unique_id=643993736]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(0.10470995, -0.42146778, 0.9007777, -0.019424915, -0.90645087, -0.42186415, 0.99431276, 0.026675731, -0.10310145, -0.18617938, 1.0400417, -0.03653368)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Skirt.R.004"
+properties = ExtResource("15_0q5av")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="WiggleRotationSkirt_R_6" type="SkeletonModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="58" unique_id=143544255]
+unique_name_in_owner = false
+process_mode = 0
+process_priority = 0
+process_physics_priority = 0
+process_thread_group = 0
+physics_interpolation_mode = 0
+auto_translate_mode = 0
+editor_description = ""
+transform = Transform3D(0.06905569, -0.6625662, 0.745813, -0.18792559, -0.7428531, -0.6425364, 0.97975224, -0.09578665, -0.17581144, -0.3445142, 0.6995108, -0.026512275)
+rotation_edit_mode = 0
+rotation_order = 2
+top_level = false
+visible = true
+visibility_parent = NodePath("")
+active = true
+influence = 1.0
+script = ExtResource("7_trway")
+bone_name = "Skirt.R.005"
+properties = ExtResource("16_omeyd")
+metadata/_custom_type_script = "uid://6fgx73tctu5v"
+
+[node name="LookAtHead" type="LookAtModifier3D" parent="Armature_001/Skeleton3D" parent_id_path=PackedInt32Array(201421077) index="59" unique_id=1527564684]
+bone_name = "Head"
+bone = 64
+duration = 0.6
+transition_type = 1
+use_angle_limitation = true
+symmetry_limitation = true
+primary_limit_angle = 1.0471976
+primary_damp_threshold = 1.0
+secondary_limit_angle = 6.2831855
+secondary_damp_threshold = 1.0
+
+[node name="AnimationPlayer" parent="." index="2" unique_id=1741393740]
+playback_default_blend_time = 0.2
+
+[node name="AnimationStateMachine" type="Node3D" parent="." index="3" unique_id=1336252917 node_paths=PackedStringArray("animation_player")]
+script = ExtResource("12_cd8ts")
+animation_player = NodePath("../AnimationPlayer")
+transitions = Dictionary[String, ExtResource("13_18ur4")]({
+"Idle_to_Walk_Start": SubResource("Resource_tjsri"),
+"Walk_Start_to_Walk": SubResource("Resource_vrpfr"),
+"Walk_Start_to_Walk_Stop_Left": SubResource("Resource_f5vmy"),
+"Walk_Stop_Left_to_Idle": SubResource("Resource_wf4jp"),
+"Walk_Stop_Right_to_Idle": SubResource("Resource_1nbmg"),
+"Walk_to_Walk_Stop_Left": SubResource("Resource_7524x"),
+"Walk_to_Walk_Stop_Right": SubResource("Resource_ql7fg")
+})
+
+[node name="FootstepPlayer" type="AudioStreamPlayer3D" parent="." index="4" unique_id=47442163]
+stream = ExtResource("17_omeyd")
+max_db = -8.0
+max_distance = 5.0

@@ -1,0 +1,26 @@
+[gd_scene format=3 uid="uid://dhwrq6dpyyi0b"]
+
+[ext_resource type="PackedScene" uid="uid://ds8wfoth7uqv4" path="res://scenes/rosalie_blackwood.tscn" id="1_4joeo"]
+[ext_resource type="Script" uid="uid://tam82dxuism7" path="res://assets/Rosalie_Blackwood/scripts/player_controller.gd" id="1_knso3"]
+
+[sub_resource type="CylinderShape3D" id="CylinderShape3D_nn038"]
+height = 1.7163086
+radius = 0.3
+
+[node name="player" type="CharacterBody3D" unique_id=1748285453]
+script = ExtResource("1_knso3")
+
+[node name="coolision" type="CollisionShape3D" parent="." unique_id=1911871768]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.8581543, 0)
+shape = SubResource("CylinderShape3D_nn038")
+
+[node name="model_pivot" type="Node3D" parent="." unique_id=996910346]
+
+[node name="visuals" parent="model_pivot" unique_id=1206269100 instance=ExtResource("1_4joeo")]
+
+[node name="camera_mount" type="SpringArm3D" parent="." unique_id=1548145162]
+transform = Transform3D(-1, 0, -8.742278e-08, 0, 1, 0, 8.742278e-08, 0, -1, 0, 1.5726205, 0)
+spring_length = 1.5
+
+[node name="Camera3D" type="Camera3D" parent="camera_mount" unique_id=1081334436]
+transform = Transform3D(1, 0, 0, 0, 0.97357893, 0.22835086, 0, -0.22835086, 0.97357893, 0, 0.23211741, 0)

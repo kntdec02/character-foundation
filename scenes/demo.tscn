@@ -1,0 +1,102 @@
+[gd_scene format=3 uid="uid://dbvoj6rua7hx3"]
+
+[ext_resource type="PackedScene" uid="uid://dhwrq6dpyyi0b" path="res://scenes/character_body.tscn" id="1_tqfh0"]
+[ext_resource type="Script" uid="uid://dm8dhx684klau" path="res://scripts/moving_target.gd" id="2_ba4lm"]
+
+[sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_tqfh0"]
+
+[sub_resource type="Sky" id="Sky_ba60p"]
+sky_material = SubResource("ProceduralSkyMaterial_tqfh0")
+
+[sub_resource type="Environment" id="Environment_g4v7s"]
+background_mode = 2
+sky = SubResource("Sky_ba60p")
+glow_normalized = true
+glow_strength = 1.26
+glow_blend_mode = 0
+fog_light_color = Color(0.723385, 0.5829585, 0.52116716, 1)
+fog_light_energy = 3.47
+
+[sub_resource type="CameraAttributesPractical" id="CameraAttributesPractical_yf5fn"]
+
+[sub_resource type="Compositor" id="Compositor_57qmd"]
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_g4v7s"]
+albedo_color = Color(0.7273095, 0.19230351, 1.92523e-07, 1)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_l20p6"]
+albedo_color = Color(2.5027991e-06, 0.6238981, 0.08291567, 1)
+
+[sub_resource type="Animation" id="Animation_tqfh0"]
+length = 0.001
+tracks/0/type = "position_3d"
+tracks/0/imported = false
+tracks/0/enabled = true
+tracks/0/path = NodePath(".")
+tracks/0/interp = 1
+tracks/0/loop_wrap = true
+tracks/0/keys = PackedFloat32Array(0, 1, 5.057, 0.833, 0)
+
+[sub_resource type="Animation" id="Animation_ba4lm"]
+resource_name = "move"
+length = 6.0
+loop_mode = 1
+tracks/0/type = "position_3d"
+tracks/0/imported = false
+tracks/0/enabled = true
+tracks/0/path = NodePath(".")
+tracks/0/interp = 2
+tracks/0/loop_wrap = true
+tracks/0/keys = PackedFloat32Array(0.06666667, 1, 5.057, 0.833, 0, 3.0333333, 1, 5.057, 3.4385471, 0)
+
+[sub_resource type="AnimationLibrary" id="AnimationLibrary_l20p6"]
+_data = {
+&"RESET": SubResource("Animation_tqfh0"),
+&"move": SubResource("Animation_ba4lm")
+}
+
+[node name="Demo" type="Node3D" unique_id=646421410]
+
+[node name="Floor" type="CSGBox3D" parent="." unique_id=830530636]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.5, 0)
+use_collision = true
+size = Vector3(1000, 1, 1000)
+
+[node name="DirectionalLight3D" type="DirectionalLight3D" parent="." unique_id=1856185529]
+transform = Transform3D(1, 0, 0, 0, 0.8836205, 0.46820384, 0, -0.46820384, 0.8836205, 0, 0, 0)
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="." unique_id=601571546]
+environment = SubResource("Environment_g4v7s")
+camera_attributes = SubResource("CameraAttributesPractical_yf5fn")
+compositor = SubResource("Compositor_57qmd")
+
+[node name="player" parent="." unique_id=1748285453 instance=ExtResource("1_tqfh0")]
+
+[node name="LookTarget_001" type="CSGBox3D" parent="." unique_id=934072959 groups=["look_target"]]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.9478858, 0.5, 4.487432)
+use_collision = true
+material = SubResource("StandardMaterial3D_g4v7s")
+
+[node name="LookTarget_002" type="CSGBox3D" parent="." unique_id=1430431699 groups=["look_target"]]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.5, 4.487)
+use_collision = true
+material = SubResource("StandardMaterial3D_g4v7s")
+
+[node name="LookTarget_003" type="CSGBox3D" parent="." unique_id=1627631383 groups=["look_target"]]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 2.948, 0.5, 4.487)
+use_collision = true
+material = SubResource("StandardMaterial3D_g4v7s")
+
+[node name="NotTarget" type="CSGBox3D" parent="." unique_id=63158495]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -5.0568037, 0.5, 0)
+use_collision = true
+material = SubResource("StandardMaterial3D_l20p6")
+
+[node name="MovingTarget" type="CSGBox3D" parent="." unique_id=1380153241 groups=["look_target"]]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 5.057, 0.833, 0)
+use_collision = true
+material = SubResource("StandardMaterial3D_g4v7s")
+script = ExtResource("2_ba4lm")
+
+[node name="AnimationPlayer" type="AnimationPlayer" parent="MovingTarget" unique_id=210202307]
+libraries/ = SubResource("AnimationLibrary_l20p6")

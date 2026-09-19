@@ -1,0 +1,25 @@
+# Godot 4+ specific ignores
+.godot/
+/android/
+*.translation
+
+*.pck
+*.zip
+export/
+exports/
+
+.mono/
+.import/
+bin/
+obj/
+*.csproj.user
+*.sln.user
+*.user
+
+.vs/
+.vscode/
+.idea/
+*.swp
+
+.DS_Store
+Thumbs.db
