@@ -16,7 +16,7 @@ def main() -> int:
     parser.add_argument("--badging", required=True, type=Path)
     parser.add_argument("--signature", required=True, type=Path)
     parser.add_argument("--expected-package", default="com.kntdec02.characterfoundation")
-    parser.add_argument("--expected-min-sdk", default="29")
+    parser.add_argument("--expected-min-sdk", default="24")
     parser.add_argument("--expected-target-sdk", default="36")
     args = parser.parse_args()
 

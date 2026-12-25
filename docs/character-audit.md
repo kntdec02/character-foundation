@@ -16,7 +16,7 @@ started; no user changes were present.
 | Headless verification engine | Official Godot **4.7.2.stable.official.ed1daf0bf** Linux arm64 build, run through the glibc loader in `/home/build/ubuntu-rootfs` because no Godot binary was installed on the Android/Termux host |
 | Existing scenes | `scenes/character_playground.tscn`, `scenes/player_character.tscn`, original `scenes/demo.tscn`, `scenes/character_body.tscn`, `scenes/rosalie_blackwood.tscn` |
 | Existing scripts | Original `scripts/player_controller.gd`, `AnimationStateMachine.gd`, `FaceAnimator.gd`, `EyeJitterModifier.gd`, `Transition.gd`, `moving_target.gd`; `addons/wigglebone/*`; new typed runtime scripts under `scripts/character/` |
-| Android export preset | **Configured** as `Android` (`[preset.1]`) in `export_presets.cfg`: debug APK, `arm64-v8a` only, `com.kntdec02.characterfoundation`, signed with a debug key, prebuilt Godot template export. Min/target SDK overrides are empty (required for prebuilt export); 4.7.2 + Vulkan yields effective min SDK 29 and target SDK 36, asserted from the APK via `aapt` in CI. No APK is committed to Git. |
+| Android export preset | **Configured** as `Android` (`[preset.1]`) in `export_presets.cfg`: debug APK, `arm64-v8a` only, `com.kntdec02.characterfoundation`, signed with a debug key, prebuilt Godot template export. Min/target SDK overrides are empty (required for prebuilt export); the built APK manifest reports min SDK 24 (Godot 4.7.2 prebuilt template default) and target SDK 36, asserted from the APK via `aapt2` in CI. No APK is committed to Git. |
 | Toolchain on this host | `git`, Python 3.14, curl/unzip/tar. **No** Java/JDK, Gradle, adb, Android SDK, export templates or Godot binary on `PATH`; only Godot 4.7.2 was downloaded (77 MB) to `/home/tools/godot` for verification. CI provisions the Android toolchain on a GitHub-hosted Ubuntu runner. |
 
 Baseline import (`godot --headless --path . --editor --quit`) completed with
@@ -388,8 +388,9 @@ Android performance evidence.
   signing and excludes
   `tests/*,docs/*,tools/*,screenshots/*,.github/*` from the APK payload.
   Min/target SDK overrides are left empty because Godot rejects non-empty
-  overrides with prebuilt-template export; 4.7.2 + Vulkan supplies effective
-  min SDK 29 and target SDK 36, verified from the built APK with `aapt`.
+  overrides with prebuilt-template export; the built APK manifest reports min
+  SDK 24 (Godot 4.7.2 prebuilt template default) and target SDK 36, verified
+  from the built APK with `aapt2`.
 - **Render/texture settings:** ETC2/ASTC import is enabled for Android export
   validation; desktop default remains Forward Plus and only the Android
   platform override selects Mobile (Vulkan). This avoids the Forward Plus
@@ -406,7 +407,7 @@ Android performance evidence.
   `tools/ci/check_log.py` fails on non-zero status, missing completion markers
   (including the suite's 9/9 sentinel and smoke PASS markers), or engine/script
   error lines. `tools/ci/verify_apk.py` checks manifest metadata, APK signature,
-  ARM64-only native libraries and the bundled PCK; `aapt` badging and
+  ARM64-only native libraries and the bundled PCK; `aapt2` badging and
   `apksigner --verbose --print-certs` logs are captured. Artifacts uploaded with
   `actions/upload-artifact@v4` are `test-reports` and
   `rosalie-character-foundation-android-debug` (APK + SHA-256).

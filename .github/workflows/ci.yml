@@ -248,7 +248,7 @@ jobs:
           set -euo pipefail
           BUILD_TOOLS_DIR="$ANDROID_SDK_ROOT/build-tools/${ANDROID_BUILD_TOOLS}"
           status=0
-          "$BUILD_TOOLS_DIR/aapt" dump badging "$APK_PATH" \
+          "$BUILD_TOOLS_DIR/aapt2" dump badging "$APK_PATH" \
             > build/ci-logs/apk-badging.log 2>&1 || status=$?
           cat build/ci-logs/apk-badging.log
           test "$status" -eq 0

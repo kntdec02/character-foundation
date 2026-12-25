@@ -192,8 +192,8 @@ work, debug toggles don't error, UI and touch layers isolate input.
 - **Android delivery is configured for GitHub-hosted CI.** `export_presets.cfg`
   now contains an ARM64-only `Android` debug preset (package
   `com.kntdec02.characterfoundation`, debug signing, prebuilt export template;
-  min/target SDK overrides left empty for prebuilt export, yielding effective
-  min SDK 29/target SDK 36 with Godot 4.7.2 + Vulkan). `.github/workflows/ci.yml` provisions Godot 4.7.2 + templates,
+  min/target SDK overrides left empty for prebuilt export; the built manifest
+  reports min SDK 24 (4.7.2 prebuilt template default) and target SDK 36). `.github/workflows/ci.yml` provisions Godot 4.7.2 + templates,
   JDK 17 and Android SDK on Ubuntu, runs all headless checks and exports/uploads
   the APK and test reports, with `workflow_dispatch`. This host still cannot run
   Android export/device tests (no JDK/SDK/templates/GPU/device) and no Android

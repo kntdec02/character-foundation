@@ -116,7 +116,7 @@ def main() -> int:
     )
     check(
         option("gradle_build/min_sdk") == "",
-        "min SDK override left empty (prebuilt template + Vulkan default is 29)",
+        "min SDK override left empty (prebuilt template default is 24)",
     )
     check(
         option("gradle_build/target_sdk") == "",

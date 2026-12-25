@@ -82,9 +82,10 @@ manual morph layer in `scripts/FaceAnimator.gd`.
   package `com.kntdec02.characterfoundation`, debug-signed with the standard
   debug keystore. Prebuilt-template export does not allow min/target SDK
   overrides (Godot rejects non-empty overrides unless Gradle build is enabled),
-  so those options are empty; Godot 4.7.2's prebuilt template plus the Mobile
-  Vulkan renderer yields effective min SDK 29 and target SDK 36, checked from
-  the built APK with `aapt` in CI.
+  so those options are empty. The built APK manifest reports min SDK 24 (the
+  Godot 4.7.2 prebuilt template value) and target SDK 36, checked from the APK
+  in CI; the physical playtest checklist targets Android 10+/API 29+ devices
+  suitable for the Mobile Vulkan renderer.
 - **Renderer:** desktop keeps the authored Forward Plus setting; the Android
   platform override selects Godot's **Mobile** (Vulkan) renderer because the
   project uses standard 3D spatial shaders, skinned meshes and
