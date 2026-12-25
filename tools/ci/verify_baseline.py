@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import subprocess
 import sys
 from pathlib import Path
@@ -12,6 +13,7 @@ BASE_COMMIT = "83fefee26b015d7622ea19607213b50685731a9d"
 VULKAN_PACKAGE = "com.kntdec02.rosaliebaseline.vulkan"
 COMPAT_PACKAGE = "com.kntdec02.rosaliebaseline.compat"
 MODIFIED_ANDROID_PACKAGE = "com.kntdec02.characterfoundation"
+DIAGNOSTIC_PACKAGE = "com.kntdec02.rosaliebaseline.diagnostic"
 
 ALLOWED_MODIFIED = {"project.godot", "export_presets.cfg"}
 ALLOWED_NEW = {
@@ -24,6 +26,11 @@ ALLOWED_NEW = {
     "tools/ci/set_android_renderer.py",
     "tools/ci/verify_apk.py",
     "tools/ci/verify_baseline.py",
+}
+DIAGNOSTIC_ALLOWED_NEW = {
+    "scripts/android_render_diagnostic.gd",
+    "scripts/android_render_diagnostic.gd.uid",
+    "tests/render_diagnostic_smoke.gd",
 }
 ALLOWED_PROJECT_KEYS = {
     ("application", "run/main_scene"),
@@ -83,7 +90,14 @@ def git(*args: str, text: bool = True) -> subprocess.CompletedProcess:
 
 
 def main() -> int:
-    print("Android baseline preservation and configuration checks")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--diagnostic", action="store_true", help="allow the runtime-only depth diagnostic branch additions")
+    args = parser.parse_args()
+    diagnostic_mode = args.diagnostic
+    allowed_new = set(ALLOWED_NEW)
+    if diagnostic_mode:
+        allowed_new.update(DIAGNOSTIC_ALLOWED_NEW)
+    print("Android diagnostic branch preservation and configuration checks" if diagnostic_mode else "Android baseline preservation and configuration checks")
     base_exists = git("cat-file", "-e", f"{BASE_COMMIT}^{{commit}}").returncode == 0
     check(base_exists, f"upstream v1.0.1 base commit {BASE_COMMIT[:7]} is available in history")
     if not base_exists:
@@ -103,7 +117,7 @@ def main() -> int:
         index += 2
         if not status:
             continue
-        if status.startswith("A") and path in ALLOWED_NEW:
+        if status.startswith("A") and path in allowed_new:
             allowed_changes.append(f"A {path}")
         elif status.startswith("M") and path in ALLOWED_MODIFIED:
             allowed_changes.append(f"M {path}")
@@ -124,11 +138,11 @@ def main() -> int:
         if top in {".git", ".godot", "build", "__pycache__"} or "__pycache__" in rel.split("/"):
             continue
         fs_paths.add(rel)
-    extra_fs = sorted(fs_paths - base_paths - ALLOWED_NEW)
+    extra_fs = sorted(fs_paths - base_paths - allowed_new)
     missing_original = sorted((base_paths - ALLOWED_MODIFIED) - fs_paths)
     check(not extra_fs, f"no unexpected added source files ({extra_fs[:5]})")
     check(not missing_original, f"all original upstream files remain present ({len(base_paths)} files)")
-    for path in sorted(ALLOWED_NEW):
+    for path in sorted(allowed_new):
         check((ROOT / path).is_file(), f"expected additive file exists: {path}")
 
     # Original authored assets, scripts, scenes, addons and licenses must be
@@ -190,9 +204,13 @@ def main() -> int:
         },
         key=lambda s: int(s.split(".", 1)[1]),
     )
-    check(preset_sections == ["preset.0", "preset.1", "preset.2"], f"preset indices are contiguous ({preset_sections})")
+    expected_sections = ["preset.0", "preset.1", "preset.2"]
+    if diagnostic_mode:
+        expected_sections.append("preset.3")
+    check(preset_sections == expected_sections, f"preset indices are contiguous ({preset_sections})")
     android_presets = [s for s in preset_sections if unquote(current_presets.get((s, "platform"), "")) == "Android"]
-    check(len(android_presets) == 2, "exactly two Android export presets exist")
+    expected_android_count = 3 if diagnostic_mode else 2
+    check(len(android_presets) == expected_android_count, f"exactly {expected_android_count} Android export presets exist")
 
     def preset_value(section: str, key: str) -> str:
         return unquote(current_presets.get((section, key), ""))
@@ -214,6 +232,13 @@ def main() -> int:
             "label": "Rosalie Original Compatibility",
         },
     }
+    if diagnostic_mode:
+        expected_variants["Android Diagnostic"] = {
+            "path": "build/android/rosalie-baseline-diagnostic-arm64-debug.apk",
+            "version": "1.0.1-baseline-diagnostic",
+            "package": DIAGNOSTIC_PACKAGE,
+            "label": "Rosalie Baseline Diagnostic",
+        }
     actual_android: dict[str, str] = {}
     for section in android_presets:
         actual_android[preset_value(section, "name")] = section
@@ -239,15 +264,16 @@ def main() -> int:
         check(preset_option(section, "gradle_build/min_sdk") == "", f"{name}: prebuilt template default min SDK")
         check(preset_option(section, "gradle_build/target_sdk") == "", f"{name}: prebuilt template target SDK")
         check(preset_option(section, "screen/immersive_mode").lower() == "true", f"{name}: immersive mobile screen")
-    check(set(actual_android) == set(expected_variants), f"both renderer variants present ({sorted(actual_android)})")
+    check(set(actual_android) == set(expected_variants), f"expected renderer/diagnostic variants present ({sorted(actual_android)})")
     check(
         preset_value(actual_android.get("Android Mobile (Vulkan)", ""), "name") != preset_value(actual_android.get("Android Compatibility", ""), "name"),
         "Vulkan and Compatibility presets are distinct",
     )
-    check(
-        VULKAN_PACKAGE != COMPAT_PACKAGE and VULKAN_PACKAGE != MODIFIED_ANDROID_PACKAGE and COMPAT_PACKAGE != MODIFIED_ANDROID_PACKAGE,
-        "all Android package ids are distinct and can coexist",
-    )
+    package_ids = {VULKAN_PACKAGE, COMPAT_PACKAGE, MODIFIED_ANDROID_PACKAGE}
+    if diagnostic_mode:
+        package_ids.add(DIAGNOSTIC_PACKAGE)
+    expected_package_count = 4 if diagnostic_mode else 3
+    check(len(package_ids) == expected_package_count, "all Android package ids are distinct and can coexist")
 
     # 4. Additive wrapper and touch overlay do not alter or override authored
     #    rendering resources; they only inject original input events/actions.
@@ -275,6 +301,38 @@ def main() -> int:
     check(not (ROOT / "scripts/character").exists(), "modified-foundation character scripts are absent from baseline branch")
     check(not (ROOT / "scenes/character_playground.tscn").exists(), "modified-foundation playground scene is absent from baseline branch")
     check(not (ROOT / "scripts/character/shaders/character_double_sided_cell.gdshader").exists(), "Phase 2 derived double-sided cloth shader is absent from baseline branch")
+    if diagnostic_mode:
+        diagnostic_script = (ROOT / "scripts/android_render_diagnostic.gd").read_text(encoding="utf-8")
+        for marker in (
+            "STD OPAQUE",
+            "standard_opaque",
+            "STD + OUTLINE",
+            "CELL NO OUTLINE",
+            "CELL DEPTH_ALWAYS",
+            "CELL NO ALPHA WRITE",
+            "CELL NO ALPHA + OUTLINE",
+            "ORIGINAL FULL",
+            "set_surface_override_material",
+            "TRANSPARENCY_DISABLED",
+            "depth_draw_always",
+            "ALPHA output removed",
+        ):
+            check(marker in diagnostic_script, f"diagnostic script contains ordered mode/feature: {marker}")
+        for forbidden_geometry in ("visibility_range_begin =", "visibility_range_end =", ".mesh = ", ".transform = ", "queue_free()"):
+            check(forbidden_geometry not in diagnostic_script, f"diagnostic script does not mutate geometry/LOD: {forbidden_geometry}")
+        diag_smoke = (ROOT / "tests/render_diagnostic_smoke.gd").read_text(encoding="utf-8")
+        for marker in (
+            "mode 0 overrides every surface",
+            "mode 0 StandardMaterial3D is fully opaque",
+            "mode 0 disables every outline next_pass",
+            "mode 6 clears all per-surface material overrides",
+            "no original custom shader writes a custom DEPTH output",
+            "all seven diagnostic modes leave geometry, transforms, visibility ranges and LODs untouched",
+            "DIAG SMOKE: PASS render_diagnostic",
+        ):
+            check(marker in diag_smoke, f"diagnostic smoke covers: {marker}")
+        check("DiagnosticLayer" in wrapper and "android_render_diagnostic.gd" in wrapper, "diagnostic layer is attached to baseline wrapper")
+        check("blocked_touch_rects" in touch_script, "touch overlay ignores diagnostic UI touch regions")
     smoke = (ROOT / "tests/android_baseline_smoke.gd").read_text(encoding="utf-8")
     for marker in ("cloth_surfaces == 26", "cell_shader", "cull_back", "outline_shader", "cull_front", "Cloth_Material.tres", "overrides == 0"):
         check(marker in smoke, f"baseline smoke verifies original cloth state: {marker}")
@@ -307,8 +365,19 @@ def main() -> int:
         "build/android/rosalie-original-compat-arm64-debug.apk",
     ):
         check(marker in workflow, f"workflow contains {marker}")
+    if diagnostic_mode:
+        for marker in (
+            "diagnose-render-depth",
+            "Android Diagnostic",
+            "tests/render_diagnostic_smoke.gd",
+            "verify_baseline.py --diagnostic",
+            DIAGNOSTIC_PACKAGE,
+            "build/android/rosalie-baseline-diagnostic-arm64-debug.apk",
+        ):
+            check(marker in workflow, f"workflow contains diagnostic marker: {marker}")
 
-    print(f"CI BASELINE CHECKS: {checks - len(failures)}/{checks} passed")
+    label = "CI DIAGNOSTIC CHECKS" if diagnostic_mode else "CI BASELINE CHECKS"
+    print(f"{label}: {checks - len(failures)}/{checks} passed")
     return finish()
 
 

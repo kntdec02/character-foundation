@@ -2,7 +2,7 @@ name: Rosalie Original Android Baseline CI
 
 on:
   push:
-    branches: [original-android-baseline]
+    branches: [original-android-baseline, diagnose-render-depth]
   workflow_dispatch:
 
 permissions:
@@ -18,13 +18,15 @@ env:
   GODOT_SOURCE_URL: "https://github.com/godotengine/godot/releases/download/4.7.2-stable"
   APK_VULKAN_PATH: "build/android/rosalie-original-vulkan-arm64-debug.apk"
   APK_COMPAT_PATH: "build/android/rosalie-original-compat-arm64-debug.apk"
+  APK_DIAG_PATH: "build/android/rosalie-baseline-diagnostic-arm64-debug.apk"
   ANDROID_BUILD_TOOLS: "36.1.0"
   ANDROID_PACKAGE_VULKAN: "com.kntdec02.rosaliebaseline.vulkan"
   ANDROID_PACKAGE_COMPAT: "com.kntdec02.rosaliebaseline.compat"
+  ANDROID_PACKAGE_DIAG: "com.kntdec02.rosaliebaseline.diagnostic"
 
 jobs:
   verify-android:
-    name: Verify original baseline and build Vulkan + Compatibility ARM64 debug APKs
+    name: Verify baseline and build Vulkan + Compatibility + depth-diagnostic ARM64 debug APKs
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -181,7 +183,7 @@ jobs:
       - name: Verify upstream preservation, renderer and export preset configuration
         run: |
           set -euo pipefail
-          python3 tools/ci/verify_baseline.py | tee build/ci-logs/baseline-config.log
+          python3 tools/ci/verify_baseline.py --diagnostic | tee build/ci-logs/baseline-config.log
 
       - name: Headless editor import
         run: |
@@ -207,6 +209,19 @@ jobs:
             --require "Godot Engine v$GODOT_TEMPLATE_VERSION" \
             --require "SMOKE: baseline meshes=30 cloth_surfaces=26 cull_back=26 outline_next_pass=26 overrides=0" \
             --require "SMOKE: PASS android_baseline"
+
+      - name: Run runtime depth-order diagnostic mode checks
+        run: |
+          set -euo pipefail
+          status=0
+          timeout 300 godot --headless --path . --script res://tests/render_diagnostic_smoke.gd \
+            > build/ci-logs/render_diagnostic_smoke.log 2>&1 || status=$?
+          cat build/ci-logs/render_diagnostic_smoke.log
+          python3 tools/ci/check_log.py \
+            --log build/ci-logs/render_diagnostic_smoke.log \
+            --exit-code "$status" \
+            --require "Godot Engine v$GODOT_TEMPLATE_VERSION" \
+            --require "DIAG SMOKE: PASS render_diagnostic"
 
       - name: Run legacy demo smoke test
         run: |
@@ -235,6 +250,20 @@ jobs:
             --exit-code "$status" \
             --require "Godot Engine v$GODOT_TEMPLATE_VERSION"
           test -s "$APK_VULKAN_PATH"
+
+      - name: Export signed ARM64 Android depth-diagnostic debug APK
+        run: |
+          set -euo pipefail
+          grep -F 'renderer/rendering_method.mobile="mobile"' project.godot
+          status=0
+          timeout 600 godot --headless --path . --export-debug "Android Diagnostic" "$APK_DIAG_PATH" \
+            > build/ci-logs/android-diagnostic-export.log 2>&1 || status=$?
+          cat build/ci-logs/android-diagnostic-export.log
+          python3 tools/ci/check_log.py \
+            --log build/ci-logs/android-diagnostic-export.log \
+            --exit-code "$status" \
+            --require "Godot Engine v$GODOT_TEMPLATE_VERSION"
+          test -s "$APK_DIAG_PATH"
 
       - name: Export signed ARM64 Android Compatibility debug APK
         run: |
@@ -279,6 +308,7 @@ jobs:
           }
           verify_variant vulkan "$APK_VULKAN_PATH" "$ANDROID_PACKAGE_VULKAN" "Rosalie Original Vulkan"
           verify_variant compat "$APK_COMPAT_PATH" "$ANDROID_PACKAGE_COMPAT" "Rosalie Original Compatibility"
+          verify_variant diag "$APK_DIAG_PATH" "$ANDROID_PACKAGE_DIAG" "Rosalie Baseline Diagnostic"
 
       - name: Write build summary
         if: always()
@@ -294,8 +324,8 @@ jobs:
             if [[ -f build/ci-logs/godot-version.log ]]; then
               echo "godot_version=$(head -n1 build/ci-logs/godot-version.log || true)"
             fi
-            for variant in vulkan compat; do
-              if [[ "$variant" == "vulkan" ]]; then apk="$APK_VULKAN_PATH"; else apk="$APK_COMPAT_PATH"; fi
+            for variant in vulkan compat diag; do
+              if [[ "$variant" == "vulkan" ]]; then apk="$APK_VULKAN_PATH"; elif [[ "$variant" == "compat" ]]; then apk="$APK_COMPAT_PATH"; else apk="$APK_DIAG_PATH"; fi
               if [[ -f "$apk" ]]; then
                 echo "${variant}_apk_path=${apk}"
                 echo "${variant}_apk_size_bytes=$(stat -c '%s' "$apk")"
@@ -334,6 +364,18 @@ jobs:
           path: |
             build/android/rosalie-original-compat-arm64-debug.apk
             build/android/rosalie-original-compat-arm64-debug.apk.sha256
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+      - name: Upload signed ARM64 Android depth-diagnostic debug APK
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rosalie-baseline-diagnostic-vulkan-debug
+          path: |
+            build/android/rosalie-baseline-diagnostic-arm64-debug.apk
+            build/android/rosalie-baseline-diagnostic-arm64-debug.apk.sha256
           if-no-files-found: error
           retention-days: 30
           overwrite: true

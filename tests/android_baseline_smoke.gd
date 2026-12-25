@@ -85,6 +85,12 @@ func _initialize() -> void:
 	var script_path := str(player.get_script().resource_path)
 	_check(script_path.ends_with("scripts/player_controller.gd"), "player uses the original unmodified controller script")
 
+	# Diagnostic branch: the additive diagnostic overlay starts in its own test
+	# mode; restore the untouched authored materials before baseline checks.
+	var diagnostic := baseline.get_node_or_null("DiagnosticLayer/DiagnosticOverlay")
+	if diagnostic != null:
+		diagnostic.call("set_mode", 6)
+
 	# Verify the original authoring/runtime material state without overrides.
 	var total_meshes := 0
 	var cloth_surfaces := 0

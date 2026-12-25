@@ -27,6 +27,10 @@ var _pinch_distance: float = -1.0
 var _pinch_accum: float = 0.0
 var _zoom_button_touches: Dictionary = {}
 
+## Additive diagnostic UI regions (if present) that must not start a gameplay
+## touch gesture. Diagnostics only observe/override materials at runtime.
+var blocked_touch_rects: Array[Rect2] = []
+
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -101,6 +105,13 @@ func _zoom_button_at(position: Vector2) -> int:
 	return 0
 
 
+func _is_touch_blocked(position: Vector2) -> bool:
+	for rect in blocked_touch_rects:
+		if rect.has_point(position):
+			return true
+	return false
+
+
 func _input(event: InputEvent) -> void:
 	if event is InputEventScreenTouch:
 		_handle_screen_touch(event as InputEventScreenTouch)
@@ -111,6 +122,8 @@ func _input(event: InputEvent) -> void:
 func _handle_screen_touch(event: InputEventScreenTouch) -> void:
 	var touch_id := event.index
 	if event.pressed:
+		if _is_touch_blocked(event.position):
+			return
 		var zoom_direction := _zoom_button_at(event.position)
 		if zoom_direction != 0:
 			_zoom_button_touches[touch_id] = zoom_direction

@@ -2,6 +2,7 @@
 
 [ext_resource type="PackedScene" uid="uid://dbvoj6rua7hx3" path="res://scenes/demo.tscn" id="1_demo"]
 [ext_resource type="Script" uid="uid://bsq6d6f7hdb36" path="res://scripts/android_touch_controls.gd" id="2_touch"]
+[ext_resource type="Script" uid="uid://io010g3xqnwg" path="res://scripts/android_render_diagnostic.gd" id="3_diag"]
 
 [node name="OriginalAndroidBaseline" type="Node3D"]
 
@@ -19,3 +20,16 @@ grow_horizontal = 2
 grow_vertical = 2
 mouse_filter = 2
 script = ExtResource("2_touch")
+
+[node name="DiagnosticLayer" type="CanvasLayer" parent="."]
+layer = 30
+
+[node name="DiagnosticOverlay" type="Control" parent="DiagnosticLayer"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+script = ExtResource("3_diag")
