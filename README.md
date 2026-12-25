@@ -7,8 +7,113 @@ procedural blinking, eye jitter, and a configurable third-person camera
 and controller.
 
 > **Note:** This is a **foundation**, not a full gameplay character.
-> Walking is implemented; running, sprinting, jumping and combat are **not**
-> included and are left for you to build on top.
+> The original v1.0.1 demo (`scenes/demo.tscn` / `scenes/character_body.tscn`)
+> remains intact and is walking-only. The new default entry point,
+> `scenes/character_playground.tscn`, adds the validated character foundation
+> described below: run/jump/dash movement with documented animation fallbacks,
+> independent camera, touch controls, rig guardrails/IK, modular appearance,
+> performance tiers and automated tests. Combat and authored run/jump/dash/
+> landing clips are still not included.
+
+---
+
+## Character Foundation
+
+This work builds on the upstream repository
+[Bonbon-izo/rosalie-blackwood-character](https://github.com/Bonbon-izo/rosalie-blackwood-character)
+at `83fefee` (`v1.0.1`). The original commit history, authored Rosalie assets,
+`scenes/demo.tscn`, legacy scenes/scripts and the root MIT `LICENSE` are
+preserved. WiggleBone remains under its own MIT license in
+`addons/wigglebone/LICENSE`. The only legacy script modified is an additive
+manual morph layer in `scripts/FaceAnimator.gd`.
+
+### What is implemented
+
+- **Reusable player scene** — `scenes/player_character.tscn` with
+  `CharacterController`, independent `OrbitCameraRig`, `CharacterRig`,
+  `PoseGuardModifier`s on both LOD skeletons, `AppearanceManager`,
+  `PerformanceManager`, `LocomotionAnimator`, desktop/gamepad
+  `CharacterInputDriver` and multitouch `CharacterTouchControls`.
+- **Playground (default scene)** — `scenes/character_playground.tscn` includes
+  a procedural test arena, obstacle wall, ramp/platform, restricted zone,
+  look target, touch-first UI tabs (Movement, Camera, Pose, Appearance,
+  Performance, Debug) and a toggleable debug overlay.
+- **Movement and camera** — camera-relative walk/run/stop, jump, dash, facing,
+  bounded straight-line `MoveTo` and optional `Follow`; typed
+  `accepted`/`clamped`/`blocked`/`unsupported` results with stable reasons;
+  independent 360-degree orbit, clamped smooth zoom and camera collision.
+  Validation rejects non-finite input and respects walls, slopes, restricted
+  zones and capability flags. `Climb` is explicitly unsupported.
+- **Touch controls** — left virtual stick, drag-to-orbit camera, two-finger
+  pinch zoom and Jump/Dash/Run buttons with isolated touch indices. Visible
+  UI blocks new gestures while tracked gestures continue. Touch runs
+  independently of keyboard/mouse/gamepad input.
+- **Rig and appearance** — preserved look-at, eyes, blinking, expressions and
+  hair physics across both LODs; final-pose joint guardrails, hinged reach/foot
+  IK, reset/set-pose APIs; seven appearance slots, validated body parameters,
+  material tints, actual facial morphs, versioned JSON presets/save-load.
+  Accessory swapping is real (`none`, `test_ribbon_crimson`,
+  `test_ribbon_azure`); the fused authored body/face/hair/outfits are required
+  non-replaceable defaults because no alternate authored art exists.
+- **Performance tiers** — runtime-only LOW/MEDIUM/HIGH render scale, LOD
+  ranges, shadows, far clip, accessory visibility and secondary/foot IK
+  toggles, with telemetry.
+- **Documentation and tests** — see `docs/character-audit.md` and
+  `docs/character-plan.md`; the automated suite is
+  `tests/test_character_foundation.gd` (1,166 checks) plus player/playground
+  smoke tests. Assets and provenance are documented there; Configura was
+  assessed remotely and not vendored. The primitive test ribbons are original
+  MIT-licensed project assets.
+- **CI/CD** — `.github/workflows/ci.yml` runs on GitHub-hosted Ubuntu with
+  official Godot 4.7.2, matching export templates, Temurin JDK 17 and Android
+  SDK build-tools 36.1.0. It performs headless editor import, runs
+  `tests/test_character_foundation.gd`, `tests/smoke_player.gd`,
+  `tests/smoke_playground.gd` and the legacy `scenes/demo.tscn` smoke run,
+  checks logs for runtime errors and completion sentinels, builds a signed
+  debug APK, validates its signature/manifest/ARM64 payload, and uploads the
+  `test-reports` and `rosalie-character-foundation-android-debug` artifacts.
+  Manual runs are available through `workflow_dispatch`.
+
+### Android build
+
+- **Entry point:** `scenes/character_playground.tscn`; legacy `scenes/demo.tscn`
+  is preserved and remains runnable.
+- **Preset:** `Android` in `export_presets.cfg`, debug APK, `arm64-v8a` only,
+  min SDK 29, target SDK 36, package
+  `com.kntdec02.characterfoundation`, debug-signed with the standard debug
+  keystore.
+- **Renderer:** desktop keeps the authored Forward Plus setting; the Android
+  platform override selects Godot's **Mobile** (Vulkan) renderer because the
+  project uses standard 3D spatial shaders, skinned meshes and
+  `SkeletonModifier3D` features that Mobile supports, while avoiding the
+  Forward Plus exporter warning. Mobile shader behavior on a physical GPU has
+  not been visually verified on this host; use the physical-device checklist
+  in `docs/character-audit.md`.
+- **Export path:** `build/android/rosalie-character-foundation-arm64-debug.apk`
+  (ignored by Git; use the workflow artifact).
+
+### Known limitations
+
+- No run/jump/dash/landing animation clips exist upstream; `Walk` with faster
+  bounded playback and `Idle` are explicit fallbacks. No assets were invented.
+- No physical Android device or rendered GPU window was available to the
+  original implementation host, so visual quality, live IK appearance, touch
+  feel, real FPS/draw calls/memory and Mobile/Vulkan shader behavior require
+  device confirmation.
+- Authored body, face, hair and outfit pieces are fused; only accessories
+  truly swap. Body parameters are bounded shared-skeleton scaling, not body
+  morphs. Facial morphs exist on the high-poly LOD only.
+- MoveTo is bounded straight-line movement, not navmesh pathfinding.
+
+### Desktop and touch controls
+
+The desktop driver uses `WASD`/arrow-independent actions, `Shift` for run,
+`Space` for jump, `Q` for dash, `R` for camera reset, `C` for camera preset
+cycle, `F3` for debug overlay, right-mouse drag for orbit and mouse wheel for
+zoom; gamepad sticks/buttons mirror these actions. On touchscreens, use the
+left stick to move, drag elsewhere to orbit, pinch to zoom, and the right-side
+Jump, Dash and Run buttons. The playground tabs expose the scripted APIs as
+well.
 
 ---
 
@@ -259,6 +364,13 @@ Runs after the look-at modifiers, so it layers on top of them.
 
 - **WiggleBone** — MIT License, Copyright (c) Adam Kormos.
   Full text: `addons/wigglebone/LICENSE`.
+- **Rosalie Blackwood upstream** — MIT License, Copyright (c) 2026 BonBon,
+  from `https://github.com/Bonbon-izo/rosalie-blackwood-character` at
+  `83fefee` (`v1.0.1`). Full text: root `LICENSE`.
+- **Character foundation additions** — the native runtime scripts, tests,
+  shaders, documentation, presets and primitive test ribbon geometry in this
+  derivative are distributed under the same root MIT `LICENSE`; no Configura
+  code/assets were vendored.
 
 All original assets (model, textures, shaders, animations, scripts) are
 distributed under the license in the root `LICENSE` file.

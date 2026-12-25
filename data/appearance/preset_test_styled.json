@@ -1,0 +1,27 @@
+{
+	"schema_version": 1,
+	"id": "test_styled",
+	"parameters": {
+		"height": 1.05,
+		"limb_length": 1.04,
+		"body_width": 1.0,
+		"head_size": 1.06,
+		"morphs": {
+			"Mounth_Smile": 0.65
+		}
+	},
+	"colors": {
+		"hair": [1.0, 0.78, 0.86, 1.0],
+		"eyes": [1.0, 0.86, 0.55, 1.0],
+		"skin": [1.0, 1.0, 1.0, 1.0]
+	},
+	"equipment": {
+		"body": "rosalie_body",
+		"face": "rosalie_face",
+		"hair": "rosalie_hair",
+		"upper_clothing": "rosalie_upper_outfit",
+		"lower_clothing": "rosalie_lower_outfit",
+		"footwear": "rosalie_boots",
+		"accessory": "test_ribbon_crimson"
+	}
+}

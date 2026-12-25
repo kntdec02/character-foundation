@@ -1,0 +1,25 @@
+{
+	"schema_version": 1,
+	"id": "default",
+	"parameters": {
+		"height": 1.0,
+		"limb_length": 1.0,
+		"body_width": 1.0,
+		"head_size": 1.0,
+		"morphs": {}
+	},
+	"colors": {
+		"hair": [1.0, 1.0, 1.0, 1.0],
+		"eyes": [1.0, 1.0, 1.0, 1.0],
+		"skin": [1.0, 1.0, 1.0, 1.0]
+	},
+	"equipment": {
+		"body": "rosalie_body",
+		"face": "rosalie_face",
+		"hair": "rosalie_hair",
+		"upper_clothing": "rosalie_upper_outfit",
+		"lower_clothing": "rosalie_lower_outfit",
+		"footwear": "rosalie_boots",
+		"accessory": "none"
+	}
+}

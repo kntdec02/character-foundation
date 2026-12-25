@@ -1,0 +1,67 @@
+[gd_scene load_steps=11 format=3]
+
+[ext_resource type="Script" path="res://scripts/character/character_controller.gd" id="1_controller"]
+[ext_resource type="Script" path="res://scripts/character/character_rig.gd" id="2_rig"]
+[ext_resource type="PackedScene" path="res://scenes/rosalie_blackwood.tscn" id="3_visuals"]
+[ext_resource type="Script" path="res://scripts/character/orbit_camera_rig.gd" id="4_camera"]
+[ext_resource type="Script" path="res://scripts/character/locomotion_animator.gd" id="5_locomotion"]
+[ext_resource type="Script" path="res://scripts/character/appearance_manager.gd" id="6_appearance"]
+[ext_resource type="Script" path="res://scripts/character/performance_manager.gd" id="7_performance"]
+[ext_resource type="Script" path="res://scripts/character/character_input_driver.gd" id="8_input"]
+[ext_resource type="Script" path="res://scripts/character/character_touch_controls.gd" id="9_touch"]
+
+[sub_resource type="CapsuleShape3D" id="CapsuleShape3D_body"]
+radius = 0.3
+height = 1.72
+
+[node name="PlayerCharacter" type="CharacterBody3D"]
+collision_layer = 1
+collision_mask = 1
+script = ExtResource("1_controller")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.86, 0)
+shape = SubResource("CapsuleShape3D_body")
+
+[node name="ModelPivot" type="Node3D" parent="."]
+script = ExtResource("2_rig")
+
+[node name="Visuals" parent="ModelPivot" instance=ExtResource("3_visuals")]
+
+[node name="CameraRig" type="Node3D" parent="."]
+script = ExtResource("4_camera")
+
+[node name="Locomotion" type="Node" parent="."]
+script = ExtResource("5_locomotion")
+
+[node name="Appearance" type="Node" parent="."]
+script = ExtResource("6_appearance")
+rig_path = NodePath("../ModelPivot")
+controller_path = NodePath("..")
+
+[node name="Performance" type="Node" parent="."]
+script = ExtResource("7_performance")
+rig_path = NodePath("../ModelPivot")
+camera_rig_path = NodePath("../CameraRig")
+appearance_path = NodePath("../Appearance")
+initial_tier = 1
+
+[node name="InputDriver" type="Node" parent="."]
+script = ExtResource("8_input")
+controller_path = NodePath("..")
+camera_rig_path = NodePath("../CameraRig")
+
+[node name="TouchLayer" type="CanvasLayer" parent="."]
+layer = 5
+
+[node name="TouchControls" type="Control" parent="TouchLayer"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+script = ExtResource("9_touch")
+controller_path = NodePath("../..")
+camera_rig_path = NodePath("../../CameraRig")

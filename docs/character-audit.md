@@ -1,0 +1,434 @@
+# Rosalie Blackwood — Character Foundation Audit
+
+Audit date: 2026-12-25. Upstream baseline: `83fefee` (`v1.0.1`, `main`).
+Working branch: `feature/character-foundation`. The clone was clean before work
+started; no user changes were present.
+
+## 1. Engine and repository baseline
+
+| Item | Evidence |
+| --- | --- |
+| Project file | `project.godot` |
+| Declared engine | Godot **4.7 or newer** (`config/features=PackedStringArray("4.7", "Forward Plus")`, README) |
+| Renderer | Desktop default remains Forward Plus (with Windows D3D12 driver override); the Android platform override selects **Mobile (Vulkan)** via `rendering/renderer/rendering_method.mobile="mobile"`. Mobile shader rendering on a physical GPU is unverified. |
+| Physics | Jolt Physics (`physics/3d/physics_engine="Jolt Physics"`) |
+| Main scene | `res://scenes/character_playground.tscn` (new default). Legacy `res://scenes/demo.tscn` is preserved and runnable. |
+| Headless verification engine | Official Godot **4.7.2.stable.official.ed1daf0bf** Linux arm64 build, run through the glibc loader in `/home/build/ubuntu-rootfs` because no Godot binary was installed on the Android/Termux host |
+| Existing scenes | `scenes/character_playground.tscn`, `scenes/player_character.tscn`, original `scenes/demo.tscn`, `scenes/character_body.tscn`, `scenes/rosalie_blackwood.tscn` |
+| Existing scripts | Original `scripts/player_controller.gd`, `AnimationStateMachine.gd`, `FaceAnimator.gd`, `EyeJitterModifier.gd`, `Transition.gd`, `moving_target.gd`; `addons/wigglebone/*`; new typed runtime scripts under `scripts/character/` |
+| Android export preset | **Configured** as `Android` (`[preset.1]`) in `export_presets.cfg`: debug APK, `arm64-v8a` only, min SDK 29, target SDK 36, `com.kntdec02.characterfoundation`, signed with a debug key, prebuilt Godot template export. No APK is committed to Git. |
+| Toolchain on this host | `git`, Python 3.14, curl/unzip/tar. **No** Java/JDK, Gradle, adb, Android SDK, export templates or Godot binary on `PATH`; only Godot 4.7.2 was downloaded (77 MB) to `/home/tools/godot` for verification. CI provisions the Android toolchain on a GitHub-hosted Ubuntu runner. |
+
+Baseline import (`godot --headless --path . --editor --quit`) completed with
+exit code 0. Warnings during GLB import report that the walk clips contain a
+`FootstepPlayer` track that cannot be resolved during the GLB import step; at
+runtime all six imported clips report zero unresolved tracks. A 10 s headless
+run of `res://scenes/demo.tscn` produced no script errors (exit 124 from the
+timeout wrapper).
+
+### Verification limits on this host
+
+- No GUI/GPU/display is available to the agent, so no new screenshot or visual
+  quality claim is made. Existing repository screenshots (`screenshots/`) show
+  the shipped high-poly character in Forward Plus.
+- Frame timing, draw calls, GPU memory and APK size could not be measured on a
+  real Android device or with GPU rendering. Headless engine runs validate
+  logic/physics only.
+- The GitHub-hosted CI/APK run is tracked in §6.6; no rendered device or
+  physical Android playtest evidence exists on this host.
+
+## 2. Asset inventory (parsed GLB + imported Godot scene)
+
+Source: `assets/Rosalie_Blackwood/Rosalie Blackwood.glb` (26,620,680 bytes,
+glTF 2.0, Blender I/O 5.2.40). Measured by `tools/inspect_character.gd` and
+`tools/inspect_motion.gd` (the temporary probe scripts used while auditing were removed).
+
+### Meshes and geometry
+
+- **30 MeshInstance3D nodes**, 41 surfaces, 85,852 vertices (sum over both LODs),
+  117,069 triangles (sum over both LODs). All are skinned.
+- **High-poly LOD** (`Armature/Skeleton3D`, 15 meshes; hidden at >= 5 m by
+  `visibility_range_end`):
+  - `Body_Highpoly` (mesh `Cube.012`): 7 surfaces, 11,304 verts, 18,708 tris,
+    **34 blend shapes**, AABB height 1.705 m (y 0.0005..1.706). Surfaces use
+    `Body_Skin_Material`, `Dot_Material`, `Face_Skin_Material`,
+    `Eye_Shadow_Material`, `Iris_Color_Material`, `Iris_Highlights_Material`.
+  - `Hair_Highpoly`: 1 surface, 19,304 verts, 19,807 tris.
+  - 13 separate skinned cloth meshes (`Cloth_Highpoly` .. `Cloth_Highpoly_012`,
+    source meshes `Belt.003`..`Belt.022`): 19,319 verts / 32,060 tris.
+- **Low-poly LOD** (`Armature_001/Skeleton3D`, 15 meshes; visible at >= 4.5 m
+  with its own armature):
+  - `Body_Lowpoly`: 6 surfaces, 2,464 verts, 3,355 tris, **0 blend shapes**,
+    AABB only y 0.807..1.706 (legs/feet are not present in this body mesh; they
+    are covered by the low-poly boot mesh while hidden).
+  - `Hair_Lowpoly`: 9,826 verts, 9,902 tris.
+  - 13 cloth meshes (`Cloth_Lowpoly`..`Cloth_Lowpoly_012`), 16,627 verts /
+    24,134 tris. High/low index order is **not** identical (e.g.
+    high `Cloth_Highpoly_005` is the cape, low `Cloth_Lowpoly_005` is the
+    thigh-high boots); assets must be listed by node name, not index.
+- Total cloth set is a **fused, multi-mesh outfit**: 13 pieces in both LODs.
+  There are no authored alternative outfits, no modular rig, no garment
+  variants, and no editable source files (`.blend`, textures source, etc.) in
+  the repository.
+- Body/clothes separation: `Body_Highpoly` is a complete head-to-toe skinned
+  body surface and cloth meshes are separate skinned attachments sharing the
+  same skeleton. The low-poly LOD is not a complete body underneath the boots.
+- No LODs are generated at import (`meshes/generate_lods=false`); the two
+  authored LODs are switched by visibility ranges only.
+- No mesh optimization, texture compression, or mobile-specific texture
+  settings are configured. Textures are large PNGs (largest three ~8.4 MB
+  each; cloth 6.6 MB; hair 3.4 MB; skin 2.4 MB).
+
+### Skeleton and skinning
+
+- **Two Skeleton3D nodes**, each with **141 bones**: `Armature/Skeleton3D` and
+  `Armature_001/Skeleton3D`. Two glTF skins, 141 joints each.
+- Bone names include `Root`, `Torso`, `Pelvis`, `Waist`, `Ribcage`, `Neck`,
+  `Head`, `Mch_Eye.L/R`, shoulders, upper/lower arms, hands and fingers, thighs
+  (spelled `Tigh.L` / `Tigh.R` in the asset), shins, feet/toes, 26 hair/skirt
+  twist bones, holsters, breast bones, IK/Mch helper bones.
+- Rest pose is Z-up in skeleton-local space under the root bone, rotated into
+  Godot Y-up. Character forward is **+Z**; left-side bones have +X rest
+  offsets. Height is ~1.72 m. Units are metres, scale ~1.
+- All character meshes bind to their LOD's skeleton; hair and cloth share the
+  same skeleton per LOD. This makes shared-skeleton clothing fit and rigid bone
+  attachments technically viable.
+- High-poly and low-poly armatures are separate but both driven by the same
+  imported animations (226–227 tracks per clip, covering both skeletons).
+
+### Blend shapes
+
+Actual imported names (note the asset's spelling `Mounth_...` and
+`..._Rght`): `Blink`, `Blink_Left`, `Blink_Right`, `Eyeshimmer`,
+`Eyeshimmer_Left`, `Eyeshimmer_Right`, `Bulging_Eyes`, `Bulging_Eyes_Left`,
+`Bulging_Eyes_Rght`, `Anger_Eyes`, `Anger_Eyes_Left`, `Anger_Eyes_Right`,
+`Happy_Eyes`, `Happy_Eyes_Left`, `Happy_Eyes_Right`, `Sad_Eyes`,
+`Sad_Eyes_Left`, `Sad_Eyes_Right`, `Annoyance_Eyebrows`, `Anger_Eyebrows`,
+`Wide_Eyebrows`, `Mounth_Smile`, `Mounth_Default`, `Mounth_Sad`,
+`Mounth_Indignant`, `Mounth_Open`, `Mounth_Open_Smile`, `Mounth_Open_O`,
+`Mounth_Irritation`, `Mounth_Teeth_Smile`, `Iris_Big`, `Iris_Small`, `Iris_Up`,
+`Iris_Down`. No body/height/weight morphs exist. The README uses the
+misspelled display names `Mouth_*` in places; `rosalie_blackwood.tscn`'s
+`FaceAnimator` patterns actually use the imported `Mounth_*` names.
+
+### Animations
+
+Six imported clips live in the GLB; five are also saved as binary `.anim`
+files and referenced through the scene's `AnimationPlayer`:
+
+| Clip | Length | Loop | Authored use |
+| --- | --- | --- | --- |
+| `RESET` | 0.001 s | no | rest pose |
+| `Idle` | 3.000 s | yes | idle |
+| `Walk` | 1.333 s | yes | walk cycle |
+| `Walk_Start` | 0.467 s | no | walk start |
+| `Walk_Stop_Left` | 0.967 s | no | stop, left foot phase |
+| `Walk_Stop_Right` | 0.767 s | no | stop, right foot phase |
+
+**Missing clips:** run, sprint, jump start/apex/land, fall, dash, turn-in-place,
+climb, stairs, crouch, combat. No compatible clip files with a clear license
+were found in the repository. The foundation must not pretend these exist; run
+will reuse the walk clip with a faster playback rate (clearly documented as a
+derived fallback) and airborne motion has no authored clip.
+
+### Materials and shaders
+
+- 9 materials (`ShaderMaterial`, external `.tres`), 7 textures, 5 images:
+  body/face skin, hair, cloth, iris color, iris highlights, eye shadow, dot,
+  facial features; several are unused by the final 30 meshes.
+- Custom `cell_shader.gdshader` (toon/cel light response, optional SDF face
+  shadows, rim emission, specular) and `outline_shader.gdshader` (inverted-hull
+  next pass). Both are spatial Forward Plus-compatible shaders using standard
+  spatial built-ins; Mobile/Compatibility behavior is **unverified**.
+- `cell_shader` ignores `albedo_color` when `use_texture=true`, so color
+  customization requires an override material/shader variant rather than
+  editing the shared original material.
+
+### Existing modifiers, camera, input and secondary motion
+
+- 43 `SkeletonModifier3D` nodes on the high-poly skeleton: 37 WiggleBone
+  rotation modifiers, 2 WiggleBone position modifiers, `SpringBoneFringe`
+  (2 fringe chains with plane/capsule colliders), `LookAtHead` (high-poly:
+  primary 2π, secondary 0.698 rad), `LookAtLeftEye`, `LookAtRightEye`,
+  `ModifierBoneTarget3D` (`PointView`), `EyeJitterModifier`.
+- Low-poly skeleton has 61 modifiers: 59 WiggleBone modifiers, 2 fringe
+  modifiers, and its own `LookAtHead`.
+- `FaceAnimator` runs procedural expressions + blinking on the high-poly body
+  only (the low-poly body has no blend shapes).
+- Existing `player_controller.gd`: walking only (`SPEED = 1.0`), no jump, no
+  run, no dash, no slope/collision limits beyond default `move_and_slide`, no
+  finite-input validation, no camera pitch collision shape, camera mount is a
+  child of the character body (rotates with it), mouse look only when the OS
+  delivers captured mouse motion, gamepad look/zoom through input actions.
+  `character_body.tscn` references the controller script by `uid` with a path
+  under `assets/Rosalie_Blackwood/scripts/` that does not exist on disk (the
+  UID resolves to `scripts/player_controller.gd`; it loaded cleanly in 4.7.2).
+- Existing controller look-at scanning targets nodes in group `look_target`
+  within angle/length limits and switches eye targets; it sets target node
+  paths on the high-poly modifiers and low-poly head modifier.
+- No touch controls, no state save/load, no appearance system, no debug
+  overlay, no tests. `AudioStreamPlayer3D` `FootstepPlayer` exists; footstep
+  method tracks are present in the walk clips.
+
+## 3. Configura remote assessment (not cloned)
+
+Repository: `https://github.com/Team-Figoose/Configura`. GitHub API reported
+size **117,941 KiB** (115.2 MiB) and no detected root license. Remote metadata,
+README, full recursive tree and selected raw files were inspected at pinned
+commit **`0a7b08b74a5a7e684d3242cf3f1140cffed023cb`** (2026-08-10).
+
+| Fact | Evidence |
+| --- | --- |
+| License | README says MIT; the actual text is at `addons/Configura/LICENSE.txt` (MIT, Copyright (c) 2026 Configura Team). No root `LICENSE` file. Example merge assets inside `!example` have separate/unclear provenance and must not be reused. |
+| Size breakdown | `addons/Configura/!example` is ~71.47 MB of the ~71.8 MB addon tree (`.blend1`, demo meshes, themes, fonts, temp scenes). Non-example addon code/UI/resources are ~280 KB. README media is another ~14 MB. |
+| Structure | Editor plugin dock/inspectors/generators under `editor/`; option resources under `data/`; runtime UI/creator under `runtime/`; top-level `configura_plugin.gd`, `character_state_applier.gd`. No project.godot in the repo. |
+| How it works | An editor dock imports artist-made modular character scenes with naming conventions, builds a `CharacterConfig` of option resources (`BlendshapeOption`, `DeformOption`, `MeshSwapOption`, `ColorOption`, `TextureAtlasOption`, `AnimationOption`), generates a creator scene/UI, and produces serialized `CharacterState` resources. `CreatorManager` applies options to mesh nodes, `Skeleton3D`, `AnimationPlayer`/`AnimationTree`, and a custom `DeformModifier3D` (`SkeletonModifier3D`) for bone transforms. `CharacterStateApplier.apply` instantiates `active_meshes` (PackedScenes containing mesh prefabs) and applies option values. |
+| Godot version | No pinned engine version in the repository and no project.godot. Code uses typed `Dictionary[String, Variant]` and `DeformModifier3D`, so it targets a modern Godot 4.x line; 4.7.2 compatibility is **unverified**. |
+| Asset model | Expects separately authored mesh prefab scenes, a base `Skeleton3D`, pre-authored bone-deform data, blend-shape and mesh-swap choices. Rosalie has one fused GLB, two duplicate armatures, no mesh prefabs, no deform options, only facial morphs and one outfit. Its naming/serialization contract does not match. |
+| Runtime/editor separation | The addon is `@tool` heavy; many options are Resources with editor UI methods (`create_editor_rows`). Runtime code still depends on generated `CharacterConfig`/`CharacterState` resources and picker-assembled mesh scenes; there is no small drop-in runtime API matching `Equip`, `SetBodyParameter`, validation, save/load, or Android export trimming. |
+
+**Decision: do not vendor Configura.** Reusing it would require re-authoring
+Rosalie as Configura mesh prefabs and adopting its editor workflow, while its
+runtime code still would not provide validated equipment, body parameters,
+skeletons contracts, or the required API. A narrow native implementation is
+smaller, auditable, Android-exportable without the editor tree, and keeps the
+original assets untouched. Configura's useful ideas (option definitions,
+serialized state, bone deformation via `SkeletonModifier3D`) are reimplemented
+in a focused form; Configura's MIT license/attribution is recorded here even
+though no Configura code or assets are copied.
+
+## 4. Existing behaviour matrix
+
+| Capability | Original state | Evidence |
+| --- | --- | --- |
+| Walk | Implemented | `player_controller.gd`, `Walk`/start/stop clips; `SPEED=1.0` |
+| Run / sprint | Missing | README, no clips, controller has no run input |
+| Jump / gravity | Missing (gravity applied, jump absent) | controller only adds `get_gravity()`; no jump code/clip |
+| Stop/deceleration | Partial | stop clips chosen by phase, velocity ramps down with walk-end duration |
+| Camera orbit | Partial | mouse/gamepad yaw/pitch, pitch clamped ±60°, mount rotates with body |
+| Camera collision | Partial | `SpringArm3D` with default shape off; no explicit margin/collision shape/exclusion |
+| Camera zoom | Implemented (mouse wheel + gamepad toggle mode) | smoothed spring length clamp 0.5–6.0 |
+| Touch controls | Missing | no touch code |
+| Look-at/eyes | Implemented | `LookAtModifier3D`s + group scan |
+| Blink/expressions | Implemented | `FaceAnimator` + 34 shapes |
+| Hair/secondary physics | Implemented | WiggleBone nodes, `SpringBoneFringe`, `EyeJitterModifier` |
+| LOD | Implemented via visibility range | high-poly ends at 5 m, low-poly begins at 4.5 m |
+| Joint guardrails / IK | Missing | no limits, no procedural IK beyond built-in look-at |
+| Appearance/equipment | Missing | meshes/materials fixed in imported scene |
+| Save/load | Missing | none |
+| Tests | Missing | none in repo |
+
+## 5. Known asset limitations to carry into the plan
+
+1. No run/jump/dash/climb clips exist; run is a speed-scaled Walk fallback and
+   airborne pose reuses Idle. These are documented fallbacks, not authored
+   clips.
+2. Outfit is fused into 13 pieces; only accessories can be genuinely swapped at
+   runtime without new art. Body/face/hair/outfit slots are declared with
+   compatibility rules but authored alternatives are absent.
+3. No body morphs exist. Height, width, limb length, head size and facial
+   morphs are supported through bounded shared-skeleton bone scaling and the
+   existing 34 facial shapes only. Scaling is validated on the shared rig, not a
+   medical/realistic anatomy system.
+4. Low-poly LOD has no blend shapes and its body excludes hidden legs; facial
+   expression customization is high-poly only.
+5. Both armatures must receive the same procedural pose/IK/guardrail/body-scale
+   data or LOD transitions will disagree.
+6. Mobile shader compatibility, compressed textures, and real device
+   performance are unverified until a device/toolchain is available.
+
+
+## 6. Implemented foundation and verification evidence (2026-12-25)
+
+This section records what was actually built and measured after the audit. The
+audit above remains the original baseline inventory; authored assets and legacy
+scenes/scripts were not replaced. `scripts/FaceAnimator.gd` received an
+additive manual morph layer, while the new runtime lives under
+`scripts/character/`, `data/appearance/`, `scenes/player_character.tscn`,
+`scenes/character_playground.tscn` and `tests/`.
+
+### 6.1 Godot 4.7.2 implementation findings
+
+| Finding | Handling in this implementation |
+| --- | --- |
+| Godot 4.7 invokes `SkeletonModifier3D._process_modification_with_delta(delta)`, not `_process_modification()`. | `PoseGuardModifier` implements the delta form. `_process_modification()` remains only as a direct-call compatibility wrapper for tests/tools. |
+| Skeleton poses read outside the skeleton update can roll back to the base animation pose rather than show the guard result. | Tests sample after each guard's `modification_processed` signal (`_guard_frames`); the debug overlay and public `GetJointState` use guard-recorded evaluated values where needed. This is engine/update-order behaviour, not a visual claim. |
+| A two-bone solve must respect the authored elbow/knee hinge axis, otherwise final guardrail clamping pulls the end effector off target. | `PoseGuardModifier` aligns the upper bone so the lower hinge axis lies in the bend plane, then rotates the lower bone about its authored hinge axis. Reach tests measured arm end error near zero and restore cleanly. |
+| `Foot.L`/`Foot.R` are **not** descendants of `Shin.L`/`Shin.R`; the foot branch is `Root -> Ankle_Pivot.L/R -> Heel_Pivot -> Toe_Pivot -> Ball_Pivot -> Mch_IK_Leg`. | Foot IK solves thigh/shin against a virtual shin tip using the authored rest offset, then translates the root-level `Ankle_Pivot.L/R` control branch so the actual Foot bone reaches the solved/clamped target. Probe measurements showed zero foot-target residual before integration; the suite verifies both targets and release. |
+| Body parameters cannot use mesh blendshapes or re-authored bodies. | Bounded shared-skeleton scales are applied by both PoseGuard modifiers: height/width on `Root`, limb length on upper-arm/thigh roots, head size on `Head`; `ModelPivot` receives the leg-length offset and the physical capsule is resized/centred by the controller. |
+| Only 34 facial blend shapes exist, all on `Body_Highpoly`; low-poly has none and `Basis` is a reserved shape. | `AppearanceManager` exposes only actual high-poly shapes via `morph:<name>`, rejects `Basis`/unknown shapes, and stores manual weights on a `FaceAnimator` layer max-blended with existing blink/expression automation. |
+
+### 6.2 Implemented runtime APIs and assets
+
+- Native classes: `CharacterController`, `OrbitCameraRig`, `CharacterRig`,
+  `PoseGuardModifier`, `AppearanceManager`, `PerformanceManager`,
+  `LocomotionAnimator`, `CharacterInputDriver`, `CharacterTouchControls`,
+  character playground/world/UI/debug overlay, and typed data/result resources
+  (`CharacterCommandResult`, `CharacterMovementConfig`, `JointProfile`,
+  `SkeletonContract`, `AppearanceAsset`). Four statuses are exposed:
+  `ACCEPTED`, `CLAMPED`, `BLOCKED`, `UNSUPPORTED`, with stable reason codes.
+- Movement uses camera-relative `Move`, `Stop`, `Face`, `Jump`, `Dash`, bounded
+  straight-line `MoveTo` (not navmesh pathfinding) and optional `Follow`, with
+  capability flags, cooldowns, finite-input validation, wall/slope collision,
+  continuous restricted-zone guarding and dash look-ahead. `Climb` reports
+  `UNSUPPORTED`/`climb_not_implemented` even if its data flag is set.
+- Animation fallbacks are explicit: no run/jump/dash/landing clips exist, so run
+  uses `Walk`/`Walk_Start` at a faster bounded playback rate and airborne uses
+  `Idle`. No clips or assets were invented.
+- The camera is an independent `OrbitCameraRig` with full 360-degree yaw,
+  configurable pitch limits, smooth clamped zoom, `SpringArm3D` collision with
+  character exclusion and no character rotation while idle.
+- Touch uses a `Control` overlay on CanvasLayer 5 with isolated indices for
+  joystick, camera drag/pinch and Jump/Dash/Run buttons. Playground UI is
+  CanvasLayer 10 with a blocker callback; visible UI regions reject new touches
+  while already-tracked gestures continue.
+- Appearance has seven slots (`body`, `face`, `hair`, `upper_clothing`,
+  `lower_clothing`, `footwear`, `accessory`). Authored body/face/hair/outfits
+  are validated, required and non-replaceable. The accessory slot genuinely
+  swaps between `none`, `test_ribbon_crimson` and `test_ribbon_azure`: each is
+  five original primitive meshes generated on both LOD skeletons via a
+  `BoneAttachment3D` on `Head` (10 mesh instances total per equipped ribbon),
+  with stated MIT/provenance metadata. No external art is vendored.
+- Tints (`hair`, `eyes`, `skin`) clone matching source materials to
+  `scripts/character/shaders/character_tint_cell.gdshader`; white removes
+  overrides. Root/override assets remain original.
+- Body parameter limits: height/limb_length/body_width `[0.85, 1.15]`,
+  head_size `[0.80, 1.25]`; default values are 1.0. Morph weights clamp to
+  `[0, 1]`. JSON state includes schema version 1, id, parameters, morphs,
+  colors and equipment; missing/v0 schema migrates with `CLAMPED`, invalid
+  schema/state is rejected transactionally and leaves current state untouched.
+  Built-in data-only presets are `data/appearance/preset_default.json` and
+  `preset_test_styled.json`; default save path is
+  `user://rosalie_appearance.json`.
+- Performance tiers are runtime-only:
+  - LOW: 0.75x 3D scale, LOD end/begin 2.5/2.2 m, sun shadows off, camera far
+    80 m, secondary motion and foot IK off.
+  - MEDIUM: 1.0x, authored 5.0/4.5 m LOD, 25 m sun shadows, far 150 m,
+    secondary motion on, foot IK off.
+  - HIGH: 1.0x, 7.5/7.0 m LOD, 45 m sun shadows, far 200 m, secondary motion
+    and foot IK on.
+  Tier changes also re-apply LOD ranges and visibility to generated
+  accessories. Secondary toggling covers SpringBone, EyeJitter and WiggleBone
+  modifiers on both skeletons.
+
+### 6.3 Playground and tooling (actual)
+
+- `scenes/character_playground.tscn` composes a procedural 25-child arena:
+  floor and perimeter walls (±9 m), an obstacle wall panel at
+  `(2.75, 0.9, 4.0)` size `3.5 x 1.8 x 0.36`, an 8.3-degree ramp at
+  `x=-4.5` rising to a platform top near y=0.643, a restricted `Area3D` at
+  `(4.2, 0.8, -2.0)` on physics layer 2 with size `2 x 1.6 x 2`, the look
+  target orb at `(1.4, 1.45, 2.4)` and corner/floor decor. There are no
+  built-in 30/55-degree ramps or stairs; the movement suite adds and removes a
+  temporary 55-degree test slope on free floor space to verify the slope limit.
+- Touch-sized UI tabs: Movement (commands, capability toggles), Camera
+  (presets/reset/zoom/yaw/pitch/distance), Pose (joint sliders/quick clamps,
+  look-at, reach/foot IK, secondary/foot toggles), Appearance (presets, slots,
+  validation/unequip, tints, body sliders, actual morphs, JSON save/load),
+  Performance (tiers, visibility/secondary/foot toggles, host telemetry
+  sampling) and Debug (overlay toggle, status, rejected command log, resets).
+  Top bar has Safe reset and Hide/Show UI.
+- Debug overlay is a toggleable Control on CanvasLayer 8 (not a separate
+  editor-only build); it projects skeleton points/lines, capsule wireframe,
+  active IK targets and HUD text, and gameplay code never depends on it.
+- Temporary diagnostic probe scripts created during investigation were removed.
+  Remaining audit tools are `tools/inspect_character.gd`,
+  `tools/inspect_motion.gd` and `tools/api_probe.gd`.
+
+### 6.4 Automated verification results on this host
+
+Run with Godot `4.7.2.stable.official.ed1daf0bf` using the glibc loader wrapper
+(`/home/tools/godot/godot.sh`) under `--headless`:
+
+| Command | Result |
+| --- | --- |
+| `godot --headless --path . --script res://tests/test_character_foundation.gd` | Exit 0; **PASS: 1166 checks, 0 failures**. Covers scene/authored assets, movement/jump/dash/MoveTo/obstacles/restricted zones/slopes/capabilities, camera, keyboard/mouse/gamepad/touch isolation, rig guardrails/IK/look-at/body scales/secondary/reset, appearance registry/tints/params/morphs/presets/save-load/failure cleanup, performance tiers/LOD/visibility/telemetry, every UI tab/control/overlay snapshot/hidden-UI touch blocking, and cleanup/restoration. Nine completion sentinels guard against a script error silently skipping a section. |
+| `godot --headless --path . --script res://tests/smoke_player.gd` | Exit 0; player scene loads all components, 2 guards/2 skeletons, Idle playing, default appearance, MEDIUM tier stats. |
+| `godot --headless --path . --script res://tests/smoke_playground.gd` | Exit 0; playground loads player/UI/overlay, 25 world children, panel layout, default state; overlay starts disabled. |
+| `godot --headless --path . --quit-after 120 res://scenes/demo.tscn` | Exit 0; legacy demo scene runs without script errors. |
+| `godot --headless --editor --path . --quit` | Exit 0; import/editor startup clean (only host fontconfig warnings). |
+
+The test suite verifies save-file backup/restore for the default user path and
+removes its temporary saves. Measured headless telemetry is host-only: on this
+dummy-renderer host FPS is minimal (~2 reported), draw calls/primitives are 0
+and video adapter is empty, so those values must **not** be presented as GPU or
+Android performance evidence.
+
+### 6.5 Remaining limitations / blocked items
+
+- **Local Android export/device verification remains unavailable.** This host
+  still has no Java/JDK, Gradle, adb, Android SDK, export templates, GPU/display
+  or physical Android device. The Android preset and GitHub Actions build are
+  configured (§6.6), so the local Android export probe reaches only the
+  expected missing-template/SDK/Java errors. No real-device launch, touch feel,
+  shader-compilation (Mobile/Vulkan), thermal behaviour or FPS/draw-call/memory
+  measurement is claimed from this host.
+- Visual appearance, shadows, ribbon placement, IK quality during live
+  animation, and debug overlay readability require human review in a rendered
+  window/device; headless checks prove API/state/geometry logic only.
+- Appearance replacement for required fused slots is intentionally unsupported
+  because no alternate authored art exists; body parameters are bounded
+  skeleton scaling, not body morphs or new anatomy.
+- Run/jump/dash/landing presentation remains the documented animation fallback
+  described above.
+
+### 6.6 Android packaging and GitHub Actions CI (configured)
+
+- **Entry point:** `project.godot` sets
+  `run/main_scene="res://scenes/character_playground.tscn"`. The original
+  `scenes/demo.tscn` remains untouched and is exercised by a 120-frame legacy
+  smoke run. Touch controls live in `scenes/player_character.tscn` as a
+  CanvasLayer overlay (`CharacterTouchControls`) separate from
+  `CharacterInputDriver`; both use isolated input paths.
+- **Android preset:** `export_presets.cfg` keeps the upstream Windows Desktop
+  preset and adds `[preset.1]` named `Android` (the contiguous index matters:
+  Godot's loader skips presets after a missing index; an earlier draft at
+  `preset.2` was ignored). It uses the official prebuilt template export,
+  `arm64-v8a` only, min SDK 29, target SDK 36, package
+  `com.kntdec02.characterfoundation`, debug signing and excludes
+  `tests/*,docs/*,tools/*,screenshots/*,.github/*` from the APK payload.
+- **Render/texture settings:** ETC2/ASTC import is enabled for Android export
+  validation; desktop default remains Forward Plus and only the Android
+  platform override selects Mobile (Vulkan). This avoids the Forward Plus
+  Android exporter warning while keeping desktop rendering unchanged. Actual
+  Mobile shader compilation/visual output is unverified without a GPU/device.
+- **Workflow:** `.github/workflows/ci.yml` triggers on pushes to `main`, pull
+  requests and manual `workflow_dispatch`. On `ubuntu-24.04` it installs
+  official Godot 4.7.2 Linux x86_64 and Android export templates (cached),
+  Temurin JDK 17, Android SDK platform-tools/platform 36/build-tools 36.1.0,
+  creates a debug keystore and Godot editor settings, and runs:
+  headless editor import; `tests/test_character_foundation.gd`;
+  `tests/smoke_player.gd`; `tests/smoke_playground.gd`; legacy
+  `scenes/demo.tscn`; `tools/ci/verify_project.py`; and the Android export.
+  `tools/ci/check_log.py` fails on non-zero status, missing completion markers
+  (including the suite's 9/9 sentinel and smoke PASS markers), or engine/script
+  error lines. `tools/ci/verify_apk.py` checks manifest metadata, APK signature,
+  ARM64-only native libraries and the bundled PCK; `aapt` badging and
+  `apksigner --verbose --print-certs` logs are captured. Artifacts uploaded with
+  `actions/upload-artifact@v4` are `test-reports` and
+  `rosalie-character-foundation-android-debug` (APK + SHA-256).
+- **Local validation before CI:** after adding the workflow/preset, a clean
+  import simulation and project self-check pass; full suite remains
+  **1,166 checks, 0 failures** with **9/9 completion sentinels**, both smoke
+  tests print their PASS markers and exit 0, and legacy demo loads and exits 0
+  after 120 frames. The workflow's static config verifier passes 40/40 checks.
+- **GitHub execution status:** to be filled from the actual GitHub Actions run
+  (commit SHA, run URL, test logs, artifact URL/size) once authentication and
+  push are available; no APK or CI success is claimed until then.
+- **Physical Android playtest checklist (must be done by a human on device):**
+  1. Install the debug APK on an ARM64 Android 10+ device (API 29+); allow
+     unknown sources if side-loading.
+  2. Launch and confirm the playground is the first scene; wait for import/
+     loading; check logs for shader/Vulkan errors and no crash.
+  3. Check default camera/character visuals, shadows, ribbon accessory
+     placement, hair physics and debug overlay readability.
+  4. Verify touch stick movement, drag-orbit, two-finger pinch zoom,
+     Jump/Dash/Run buttons, and that taps on UI tabs/panels do not move the
+     character or orbit the camera.
+  5. Exercise each playground tab (movement limits/obstacles, camera reset/
+     presets, pose/IK toggles, appearance presets/tints/accessory swap/save,
+     performance tiers, debug overlay).
+  6. Measure real FPS/draw calls/memory/thermal behaviour at each performance
+     tier and both LOD distances; record device model, Android version and GPU.
+  7. Verify rotation/resume and backgrounding; test with a second touch layout/
+     resolution and confirm no touch controls overlap critical UI.

@@ -5,6 +5,12 @@
 
 *.pck
 *.zip
+*.apk
+*.aab
+*.idsig
+*.keystore
+*.jks
+build/
 export/
 exports/
 

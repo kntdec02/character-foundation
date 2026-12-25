@@ -1,0 +1,2177 @@
+extends SceneTree
+
+## Headless automated verification for the character foundation.
+## Run:
+##   godot --headless --path . --script res://tests/test_character_foundation.gd
+## Covers public typed APIs, runtime behaviour on the real scenes, touch/UI
+## isolation and transactional appearance/persistence. Android device/GPU
+## performance and visual quality cannot be verified under --headless.
+
+var failures: Array[String] = []
+var checks: int = 0
+
+var playground: CharacterPlayground
+var player: CharacterController
+var world: CharacterPlaygroundWorld
+var ui: CharacterPlaygroundUI
+var overlay: CharacterPlaygroundDebugOverlay
+var rig: CharacterRig
+var cam: OrbitCameraRig
+var app: AppearanceManager
+var perf: PerformanceManager
+var driver: CharacterInputDriver
+var touch: CharacterTouchControls
+var default_config: CharacterMovementConfig
+var default_cam_smooth: float = 10.0
+var default_cam_min_pitch: float = -55.0
+var default_cam_max_pitch: float = 70.0
+var _user_save_tracked: bool = false
+var _user_save_had_backup: bool = false
+var _user_save_backup: String = ""
+var _completed_sections: int = 0
+
+
+func _initialize() -> void:
+	call_deferred("_run")
+
+
+func _check(condition: bool, label: String) -> bool:
+	checks += 1
+	if not condition:
+		failures.append(label)
+		print("  FAIL: ", label)
+	return condition
+
+
+func _check_close(actual: float, expected: float, tolerance: float, label: String) -> bool:
+	var ok := absf(actual - expected) <= tolerance
+	if not ok:
+		label += " [actual %.4f expected %.4f +/- %.4f]" % [actual, expected, tolerance]
+	return _check(ok, label)
+
+
+func _check_vec(actual: Vector3, expected: Vector3, tolerance: float, label: String) -> bool:
+	var ok := actual.distance_to(expected) <= tolerance
+	if not ok:
+		label += " [actual %s expected %s]" % [str(actual), str(expected)]
+	return _check(ok, label)
+
+
+func _expect(result: CharacterCommandResult, status: CharacterCommandResult.Status, reason: StringName, label: String) -> bool:
+	if result == null:
+		return _check(false, "%s [result was null]" % label)
+	var ok := result.status == status
+	if reason != &"":
+		ok = ok and result.reason == reason
+	if not ok:
+		label += " [got %s:%s '%s']" % [result.status_name(), String(result.reason), result.message]
+	return _check(ok, label)
+
+
+func _expect_ok(result: CharacterCommandResult, label: String) -> bool:
+	return _expect(result, CharacterCommandResult.Status.ACCEPTED, &"", label) or _expect(result, CharacterCommandResult.Status.CLAMPED, &"", label)
+
+
+func _wait_process(count: int) -> void:
+	for i in count:
+		await process_frame
+
+
+func _wait_physics(count: int) -> void:
+	for i in count:
+		await physics_frame
+
+
+func _wait_until(predicate: Callable, max_ticks: int) -> bool:
+	for i in max_ticks + 1:
+		if bool(predicate.call()):
+			return true
+		if i < max_ticks:
+			await physics_frame
+	return false
+
+
+func _guard_frame() -> void:
+	# Modifiers are updated by the engine after animation and then rolled back
+	# to the base pose at the next advance; sample inside modification_processed.
+	await rig.get_guards()[0].modification_processed
+	await rig.get_guards()[1].modification_processed
+
+
+func _guard_frames(count: int) -> void:
+	for i in count:
+		await _guard_frame()
+
+
+func _force_guard_eval(dt: float = 1.0) -> void:
+	for guard in rig.get_guards():
+		guard._process_modification_with_delta(dt)
+
+
+func _ui_find(node_name: String) -> Node:
+	if ui == null or ui.get_root() == null:
+		return null
+	return ui.get_root().find_child(node_name, true, false)
+
+
+func _press_ui(node_name: String, label: String = "") -> bool:
+	var button := _ui_find(node_name) as Button
+	var extra := label if label != "" else node_name
+	var ok := _check(button != null, "UI button '%s' exists (%s)" % [node_name, extra])
+	if ok:
+		button.emit_signal("pressed")
+	return ok
+
+
+func _set_ui_check(node_name: String, pressed: bool, label: String = "") -> bool:
+	var check := _ui_find(node_name) as CheckButton
+	var extra := label if label != "" else node_name
+	var ok := _check(check != null, "UI check '%s' exists (%s)" % [node_name, extra])
+	if ok:
+		check.set_pressed_no_signal(pressed)
+		check.toggled.emit(pressed)
+	return ok
+
+
+func _set_ui_slider(node_name: String, value: float, label: String = "") -> bool:
+	var slider := _ui_find(node_name) as HSlider
+	var extra := label if label != "" else node_name
+	var ok := _check(slider != null, "UI slider '%s' exists (%s)" % [node_name, extra])
+	if ok:
+		slider.set_value_no_signal(value)
+		slider.value_changed.emit(value)
+	return ok
+
+
+func _select_ui_option_metadata(node_name: String, value: StringName, label: String = "") -> bool:
+	var option := _ui_find(node_name) as OptionButton
+	var extra := label if label != "" else node_name
+	if not _check(option != null, "UI option '%s' exists (%s)" % [node_name, extra]):
+		return false
+	for i in option.item_count:
+		var metadata: Variant = option.get_item_metadata(i)
+		if metadata != null and StringName(String(metadata)) == value:
+			option.select(i)
+			option.item_selected.emit(i)
+			return _check(true, "UI option '%s' selects '%s' (%s)" % [node_name, String(value), extra])
+	return _check(false, "UI option '%s' contains '%s' (%s)" % [node_name, String(value), extra])
+
+
+func _track_user_save_once() -> void:
+	if _user_save_tracked:
+		return
+	_user_save_tracked = true
+	var path := AppearanceManager.DEFAULT_SAVE_PATH
+	_user_save_had_backup = FileAccess.file_exists(path)
+	if _user_save_had_backup:
+		_user_save_backup = FileAccess.get_file_as_string(path)
+
+
+func _restore_default_save() -> void:
+	if not _user_save_tracked:
+		return
+	var path := AppearanceManager.DEFAULT_SAVE_PATH
+	if _user_save_had_backup:
+		var file := FileAccess.open(path, FileAccess.WRITE)
+		if file != null:
+			file.store_string(_user_save_backup)
+			file.close()
+	elif FileAccess.file_exists(path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+
+
+func _reset_player(also_reset_appearance: bool = false) -> void:
+	player.Stop()
+	player.ApplyMovementConfig(default_config.duplicate(true) as CharacterMovementConfig)
+	playground.safe_reset()
+	if also_reset_appearance:
+		app.ResetAppearance()
+	await _wait_physics(8)
+
+
+func _section(title: String) -> void:
+	print("\n[%s]" % title)
+
+
+func _section_done() -> void:
+	_completed_sections += 1
+
+
+func _push_touch(position: Vector2, index: int, pressed: bool) -> void:
+	var ev := InputEventScreenTouch.new()
+	ev.position = position
+	ev.index = index
+	ev.pressed = pressed
+	root.push_input(ev, true)
+
+
+func _push_drag(position: Vector2, index: int, relative: Vector2 = Vector2.ZERO) -> void:
+	var ev := InputEventScreenDrag.new()
+	ev.position = position
+	ev.index = index
+	ev.relative = relative
+	root.push_input(ev, true)
+
+
+func _push_mouse_motion(position: Vector2, relative: Vector2, mask: int) -> void:
+	var ev := InputEventMouseMotion.new()
+	ev.position = position
+	ev.relative = relative
+	ev.button_mask = mask
+	root.push_input(ev, true)
+
+
+func _push_mouse_button(position: Vector2, button_index: MouseButton, pressed: bool) -> void:
+	var ev := InputEventMouseButton.new()
+	ev.position = position
+	ev.button_index = button_index
+	ev.pressed = pressed
+	ev.button_mask = 0
+	root.push_input(ev, true)
+
+
+func _action_log_contains(log_entries: Array, key: String, value: Variant) -> bool:
+	for entry in log_entries:
+		if entry is Dictionary and (entry as Dictionary).get(key) == value:
+			return true
+	return false
+
+
+func _run() -> void:
+	_check(CharacterCommandResult.accepted(&"ok").status_name() == "accepted", "command result status names")
+	_check(CharacterCommandResult.clamped(&"x").status_name() == "clamped", "command result clamped name")
+	_check(CharacterCommandResult.blocked(&"x").status_name() == "blocked", "command result blocked name")
+	_check(CharacterCommandResult.unsupported(&"x").status_name() == "unsupported", "command result unsupported name")
+	var sample := CharacterCommandResult.blocked(&"why", "msg", {"a": 1})
+	_check(sample.to_dict().get("reason") == "why" and sample.to_dict().get("context", {}).get("a") == 1, "command result to_dict preserves reason/context")
+	_check(not sample.is_ok(), "blocked result is not ok")
+
+	var packed := load("res://scenes/character_playground.tscn") as PackedScene
+	if not _check(packed != null, "playground scene loads"):
+		_finish()
+		return
+	playground = packed.instantiate() as CharacterPlayground
+	root.add_child(playground)
+	await _wait_process(2)
+	await _wait_physics(12)
+
+	player = playground.get_player()
+	world = playground.get_world()
+	ui = playground.get_ui()
+	overlay = playground.get_debug_overlay()
+	if not _check(player != null and world != null and ui != null and overlay != null, "playground nodes resolve"):
+		_finish()
+		return
+	rig = player.get_model_pivot()
+	cam = player.get_camera_rig()
+	app = player.get_node("Appearance") as AppearanceManager
+	perf = player.get_node("Performance") as PerformanceManager
+	driver = player.get_node("InputDriver") as CharacterInputDriver
+	touch = player.get_node("TouchLayer/TouchControls") as CharacterTouchControls
+	default_config = player.movement_config.duplicate(true) as CharacterMovementConfig
+	default_cam_smooth = cam.zoom_smooth
+	default_cam_min_pitch = cam.min_pitch_degrees
+	default_cam_max_pitch = cam.max_pitch_degrees
+
+	await _test_scene()
+	await _test_movement()
+	await _test_camera()
+	await _test_input_and_touch()
+	await _test_rig()
+	await _test_appearance()
+	await _test_performance()
+	await _test_ui_and_debug()
+	await _test_cleanup_checks()
+	if _check(_completed_sections == 9, "all 9 test sections reached their completion sentinel without a runtime abort (%d/9)" % _completed_sections):
+		print("SENTINELS: 9/9 test sections reached their completion sentinel.")
+	_finish()
+
+
+func _finish() -> void:
+	print("\n======================================================")
+	if failures.is_empty():
+		print("PASS: %d checks, 0 failures." % checks)
+	else:
+		print("FAIL: %d checks, %d failures." % [checks, failures.size()])
+		for f in failures:
+			print("  - ", f)
+	print("======================================================")
+	quit(0 if failures.is_empty() else 1)
+
+
+func _test_scene() -> void:
+	_section("Scene composition and authored assets")
+	_check(rig != null and cam != null and app != null and perf != null and driver != null and touch != null, "player components resolve")
+	_check(rig.get_guards().size() == 2, "two PoseGuard modifiers installed")
+	_check(rig.get_skeletons().size() == 2, "two Skeleton3D rigs")
+	for sk in rig.get_skeletons():
+		_check(sk.get_bone_count() == 141, "skeleton has 141 authored bones")
+	_check(rig.get_face_animator() != null, "FaceAnimator preserved")
+	_check(rig.get_face_animator().get_morph_shapes().size() == 34, "34 real facial morphs exposed (Basis excluded)")
+	var loco := player.get_locomotion()
+	_check(loco != null, "locomotion animator exists")
+	_check(loco.get_current_animation() == &"Idle", "initial authored Idle clip playing")
+	_check(loco.was_legacy_state_machine_removed(), "competing legacy state machine disabled")
+	_check(world.get_child_count() == 25, "playground world built")
+	_check(world.get_look_target_node() != null and world.get_sun() != null and world.get_restricted_zone_area() != null, "world landmark nodes exist")
+	_check(world.get_restricted_zone_area().is_in_group(&"restricted_zone"), "restricted zone marked")
+	_check(cam.GetCamera() != null and cam.GetCamera().current, "independent current camera")
+	_check(ui.get_active_tab() == &"movement", "UI defaults to movement tab")
+	_check(ui.is_ui_visible(), "UI visible by default")
+	_check(not ui.get_banner_text().is_empty(), "UI result banner populated")
+	_check(not overlay.is_debug_enabled(), "debug overlay starts disabled")
+	var snap := overlay.get_overlay_snapshot()
+	_check(snap.get("enabled") == false and int(snap.get("skeleton_points", -1)) == 0, "disabled overlay emits no debug lines")
+	_check(app.get_material_override_count(&"skin") == 0 and app.get_material_override_count(&"hair") == 0, "no tint overrides at start")
+	_check(player.is_on_floor(), "player settled on floor")
+	# Authored source assets remain the original imported resources.
+	var visuals := rig.get_visuals()
+	_check(visuals != null and visuals.scene_file_path == "res://scenes/rosalie_blackwood.tscn", "original Rosalie scene instanced intact")
+	var hair_mesh := rig.get_primary_skeleton().get_node_or_null("Hair_Highpoly") as MeshInstance3D
+	if _check(hair_mesh != null, "Hair_Highpoly mesh present"):
+		var mat := hair_mesh.get_active_material(0)
+		_check(mat != null and mat.resource_path == "res://assets/Rosalie_Blackwood/materials/Hair_Material.tres", "authored hair material untouched")
+	_section_done()
+
+
+func _test_movement() -> void:
+	_section("Movement, jump, dash, MoveTo, obstacles and capability flags")
+	await _reset_player()
+	var start := player.global_position
+	_expect(player.Move(Vector3(INF, 0, 0), 1.4), CharacterCommandResult.Status.BLOCKED, &"invalid_direction", "Move rejects non-finite direction")
+	_expect(player.Move(Vector3(1, 0, 0), NAN), CharacterCommandResult.Status.BLOCKED, &"invalid_speed", "Move rejects NaN speed")
+	_expect(player.Move(Vector3(1, 0, 0), -0.5), CharacterCommandResult.Status.BLOCKED, &"invalid_speed", "Move rejects negative speed")
+	_expect(player.Move(Vector3(0, 0, 1)), CharacterCommandResult.Status.ACCEPTED, &"move", "Move default speed sentinel accepted")
+	player.Stop()
+	_expect(player.Move(Vector3(0, 5, 0), 1.4), CharacterCommandResult.Status.BLOCKED, &"invalid_direction", "Move rejects vertical-only direction")
+	_expect(player.Face(Vector3(0, 0, 0)), CharacterCommandResult.Status.BLOCKED, &"invalid_direction", "Face rejects zero vector")
+	_expect(player.Face(Vector3(NAN, 0, 1)), CharacterCommandResult.Status.BLOCKED, &"invalid_direction", "Face rejects NaN")
+	_expect(player.MoveTo(Vector3(NAN, 0, 0)), CharacterCommandResult.Status.BLOCKED, &"invalid_target", "MoveTo rejects NaN target")
+	_expect(player.MoveTo(Vector3(0, 0, 1), INF), CharacterCommandResult.Status.BLOCKED, &"invalid_speed", "MoveTo rejects infinite speed")
+	_expect(player.Dash(Vector3(INF, 0, 0)), CharacterCommandResult.Status.BLOCKED, &"invalid_direction", "Dash rejects non-finite direction")
+	_expect(player.TeleportTo(Vector3(NAN, 0, 0)), CharacterCommandResult.Status.BLOCKED, &"invalid_target", "Teleport rejects NaN")
+	_expect(player.TeleportTo(Vector3.ZERO, INF), CharacterCommandResult.Status.BLOCKED, &"invalid_yaw", "Teleport rejects infinite yaw")
+	_check(player.get_rejected_results().size() >= 10, "rejected results recorded for debug UI")
+
+	# Speed clamp and walk/run state.
+	var move_res := player.Move(Vector3(0, 0, 1), 99.0)
+	_expect(move_res, CharacterCommandResult.Status.CLAMPED, &"speed_limited", "Move clamps speed to run speed")
+	await _wait_physics(14)
+	_check(player.global_position.z > start.z + 0.2, "accepted movement advances +Z")
+	_check(player.get_horizontal_speed() <= default_config.run_speed + 0.2, "horizontal speed respects run speed cap")
+	_check(player.get_state_name() == &"moving", "state is moving")
+	var anim := player.get_locomotion().get_current_animation()
+	_check(anim == &"Walk" or anim == &"Walk_Start", "run fallback uses authored Walk/Walk_Start clip (got %s)" % String(anim))
+	var in_walk := await _wait_until(func() -> bool: return player.get_locomotion().get_current_animation() == &"Walk" and player.get_locomotion().get_cycle_speed_scale() > 1.5, 60)
+	_check(in_walk, "Walk_Start blends into Walk with faster cycle scale while holding run intent")
+	_check(player.get_locomotion().get_cycle_speed_scale() > 1.5, "run fallback increases Walk playback rate (%.2fx)" % player.get_locomotion().get_cycle_speed_scale())
+	_check(player.get_locomotion().has_authored_run_clip() == false and player.get_locomotion().has_authored_jump_clip() == false, "missing run/jump clips reported honestly")
+	_expect(player.Stop(), CharacterCommandResult.Status.ACCEPTED, &"stopped", "Stop clears movement intent")
+	var stopped := await _wait_until(func() -> bool: return player.get_horizontal_speed() < 0.05 and player.get_locomotion().get_current_animation() == &"Idle", 90)
+	_check(stopped, "character stops and returns to Idle")
+	_check(player.get_state_name() == &"idle", "idle state after stop")
+
+	# Throttle clamp.
+	_expect(player.Move(Vector3(3, 0, 0), 1.4), CharacterCommandResult.Status.CLAMPED, &"direction_clamped", "Move clamps direction magnitude to 1")
+	player.Stop()
+	await _wait_physics(8)
+
+	# Camera-relative conversion and actual movement.
+	await _reset_player()
+	cam.SetYawDegrees(90.0)
+	var rel := driver._camera_relative_direction(Vector2(0, -1))
+	_check_vec(rel, Vector3(1, 0, 0), 0.01, "forward input maps to camera forward at yaw 90")
+	_expect(player.Move(rel, 1.4), CharacterCommandResult.Status.ACCEPTED, &"move", "Move accepts camera-relative direction")
+	await _wait_physics(14)
+	_check(player.global_position.x > 0.15, "camera-relative forward moves along +X at yaw 90")
+	_check(absf(player.global_position.z) < 0.12, "camera-relative forward has no baseline +Z drift")
+	player.Stop()
+	await _wait_physics(10)
+
+	# Facing and camera independence.
+	await _reset_player()
+	_expect(player.Face(Vector3(1, 0, 0)), CharacterCommandResult.Status.ACCEPTED, &"facing_set", "Face sets facing target")
+	await _wait_physics(20)
+	var facing_yaw := rig.rotation.y
+	_check_close(wrapf(rad_to_deg(facing_yaw), -180.0, 180.0), 90.0, 2.0, "visual rig faces +X yaw")
+	var cam_before := cam.GetYawDegrees()
+	_expect(cam.Orbit(Vector2(95.0, 12.0)), CharacterCommandResult.Status.ACCEPTED, &"orbited", "camera orbit accepted")
+	await _wait_physics(4)
+	_check_close(cam.GetYawDegrees(), fposmod(cam_before + 95.0, 360.0), 0.01, "camera yaw orbits independently")
+	_check_close(rig.rotation.y, facing_yaw, 0.0001, "camera orbit does not rotate idle character")
+	_check_close(player.rotation.y, 0.0, 0.0001, "controller root rotation never written by camera")
+
+	# Jump, immediate double-jump rejection, airborne fallback, landing.
+	await _reset_player()
+	_expect(player.Jump(), CharacterCommandResult.Status.ACCEPTED, &"jumped", "Jump launches from floor")
+	_expect(player.Jump(), CharacterCommandResult.Status.BLOCKED, &"not_grounded", "immediate second Jump rejected")
+	var airborne := await _wait_until(func() -> bool: return not player.is_on_floor() and player.global_position.y > 0.15, 20)
+	_check(airborne, "character rises off the floor")
+	_check(player.get_locomotion().get_current_animation() == &"Idle", "airborne uses documented Idle fallback")
+	var landed := await _wait_until(func() -> bool: return player.is_on_floor() and player.get_state_name() == &"idle", 150)
+	_check(landed, "character lands and returns to grounded Idle")
+	_check(player.global_position.y < 0.2, "landed near floor height")
+
+	# Dash, active rejection, cooldown, retry.
+	await _reset_player()
+	var dash_res := player.Dash(Vector3(0, 0, 1))
+	_expect(dash_res, CharacterCommandResult.Status.ACCEPTED, &"dash_started", "Dash starts")
+	_expect(player.Dash(Vector3(0, 0, 1)), CharacterCommandResult.Status.BLOCKED, &"dash_in_progress", "Dash rejects while active")
+	await _wait_physics(8)
+	_check(player.global_position.z > 0.3, "dash displaces character quickly")
+	await _wait_until(func() -> bool: return not player.is_dashing(), 40)
+	_check(player.get_dash_cooldown_remaining() > 0.0, "dash cooldown remains after dash window")
+	_expect(player.Dash(Vector3(0, 0, 1)), CharacterCommandResult.Status.BLOCKED, &"dash_cooldown", "Dash rejected during cooldown")
+	var dash_ready := await _wait_until(func() -> bool: return player.get_dash_cooldown_remaining() <= 0.001, 100)
+	_check(dash_ready, "dash cooldown expires")
+	_expect(player.Dash(Vector3(0, 0, 1)), CharacterCommandResult.Status.ACCEPTED, &"dash_started", "Dash available again after cooldown")
+	await _wait_physics(25)
+
+	# MoveTo: valid arrival, obstruction, restricted target, height, clamping, cancellation.
+	await _reset_player()
+	_expect(player.MoveTo(Vector3(0, 0.02, 2.5), 3.2), CharacterCommandResult.Status.ACCEPTED, &"moving_to", "MoveTo accepts local target")
+	_check(player.is_move_to_active(), "MoveTo active state set")
+	var arrived := await _wait_until(func() -> bool: return not player.is_move_to_active(), 160)
+	_check(arrived, "MoveTo finishes")
+	_check(player.get_last_move_to_result() != null and player.get_last_move_to_result().reason == &"arrived", "MoveTo reports arrived")
+	_check_close(player.global_position.z, 2.5, 0.16, "MoveTo stops within arrival radius")
+	player.Stop()
+	await _wait_physics(8)
+
+	await _reset_player()
+	_expect(player.MoveTo(Vector3(2.75, 0.02, 4.0), 3.2), CharacterCommandResult.Status.BLOCKED, &"path_obstructed", "MoveTo rejects path obstructed by wall")
+	_expect(player.MoveTo(Vector3(4.2, 0.02, -2.0), 3.2), CharacterCommandResult.Status.BLOCKED, &"restricted_zone", "MoveTo rejects restricted-zone target")
+	_expect(player.MoveTo(Vector3(0, 5.0, 0), 3.2), CharacterCommandResult.Status.BLOCKED, &"target_height_unreachable", "MoveTo rejects excessive height delta")
+	var clamped_target := player.MoveTo(Vector3(0, 0.02, 8.0), 3.2)
+	_expect(clamped_target, CharacterCommandResult.Status.CLAMPED, &"target_clamped_distance", "MoveTo clamps target to local range")
+	_check(player.is_move_to_active(), "clamped MoveTo starts")
+	_check_close(player.get_move_to_target().z, default_config.move_to_max_distance, 0.25, "MoveTo target clamped to max distance")
+	_expect(player.Stop(), CharacterCommandResult.Status.ACCEPTED, &"stopped", "Stop cancels active MoveTo")
+	await _wait_physics(2)
+	_check(not player.is_move_to_active(), "MoveTo no longer active after Stop")
+	_check(player.get_last_move_to_result() != null and player.get_last_move_to_result().status == CharacterCommandResult.Status.BLOCKED, "MoveTo cancellation result recorded")
+
+	# Wall collision with held movement and dash.
+	await _reset_player()
+	player.TeleportTo(Vector3(2.75, 0.02, 2.8), 0.0)
+	await _wait_physics(5)
+	_expect(player.Move(Vector3(0, 0, 1), 3.2), CharacterCommandResult.Status.ACCEPTED, &"move", "Move toward obstacle accepted")
+	await _wait_physics(35)
+	_check(player.global_position.z > 3.2 and player.global_position.z < 3.76, "wall stops walking character before penetration (z=%.3f)" % player.global_position.z)
+	player.Stop()
+	await _wait_physics(8)
+	player.TeleportTo(Vector3(2.75, 0.02, 2.8), 0.0)
+	await _wait_physics(5)
+	_expect(player.Dash(Vector3(0, 0, 1)), CharacterCommandResult.Status.ACCEPTED, &"dash_started", "Dash toward wall starts")
+	await _wait_physics(28)
+	_check(player.global_position.z < 3.76, "dash cannot tunnel through wall (z=%.3f)" % player.global_position.z)
+	player.Stop()
+	await _wait_physics(8)
+
+	# Continuous held movement and dash into restricted zone.
+	await _reset_player()
+	player.TeleportTo(Vector3(2.6, 0.02, -2.0), 0.0)
+	await _wait_physics(6)
+	_expect(player.Move(Vector3(1, 0, 0), 3.2), CharacterCommandResult.Status.ACCEPTED, &"move", "Move near restricted zone accepted")
+	await _wait_physics(35)
+	_check(player.global_position.x < 3.2, "held movement cannot enter restricted zone (x=%.3f)" % player.global_position.x)
+	_expect(player.Move(Vector3(1, 0, 0), 3.2), CharacterCommandResult.Status.BLOCKED, &"restricted_zone", "new Move toward restricted zone blocked")
+	player.Stop()
+	await _wait_physics(6)
+	player.TeleportTo(Vector3(2.6, 0.02, -2.0), 0.0)
+	await _wait_physics(5)
+	_expect(player.Dash(Vector3(1, 0, 0)), CharacterCommandResult.Status.BLOCKED, &"restricted_zone", "Dash into restricted zone blocked")
+
+	# Ramp/platform traversal (walkable < 45 degrees) and steep slope (> max_slope).
+	await _reset_player()
+	player.TeleportTo(Vector3(-4.5, 0.75, -1.2), 0.0)
+	await _wait_physics(24)
+	var on_ramp := await _wait_until(func() -> bool: return player.is_on_floor(), 40)
+	_check(on_ramp, "character lands on authored ramp")
+	await _wait_physics(4)
+	var ramp_y := player.global_position.y
+	_check(ramp_y > 0.3 and ramp_y < 0.65, "settled on ramp surface height (y=%.3f)" % ramp_y)
+	_expect(player.Move(Vector3(0, 0, 1), 3.0), CharacterCommandResult.Status.ACCEPTED, &"move", "Move up ramp accepted")
+	await _wait_physics(24)
+	_check(player.is_on_floor(), "character stays grounded on walkable ramp")
+	_check(player.global_position.y > ramp_y + 0.06, "character climbs ramp surface (y %.3f -> %.3f)" % [ramp_y, player.global_position.y])
+	player.Stop()
+	await _wait_physics(8)
+
+	# Add a temporary 55-degree test slope on free floor space.
+	var steep_body := StaticBody3D.new()
+	steep_body.name = &"TestSteepSlope"
+	steep_body.collision_layer = 1
+	steep_body.collision_mask = 0
+	var steep_shape := CollisionShape3D.new()
+	var steep_box := BoxShape3D.new()
+	steep_box.size = Vector3(1.8, 0.2, 2.8)
+	steep_shape.shape = steep_box
+	steep_body.add_child(steep_shape)
+	world.add_child(steep_body)
+	steep_body.position = Vector3(7.0, 0.65, 4.0)
+	steep_body.rotation_degrees = Vector3(-55.0, 0.0, 0.0)
+	await _wait_physics(2)
+	await _reset_player()
+	player.TeleportTo(Vector3(7.0, 0.02, 2.4), 0.0)
+	await _wait_physics(8)
+	_expect(player.Move(Vector3(0, 0, 1), 3.2), CharacterCommandResult.Status.ACCEPTED, &"move", "Move toward steep slope accepted")
+	await _wait_physics(45)
+	_check(player.global_position.y < 0.55, "character cannot climb 55-degree slope beyond 45-degree limit (y=%.3f)" % player.global_position.y)
+	_check(player.global_position.z < 4.3, "steep slope blocks forward progression (z=%.3f)" % player.global_position.z)
+	player.Stop()
+	world.remove_child(steep_body)
+	steep_body.free()
+	await _wait_physics(4)
+
+	# Follow target.
+	await _reset_player()
+	_expect(player.Follow(null), CharacterCommandResult.Status.BLOCKED, &"invalid_target", "Follow rejects null target")
+	_expect(player.Follow(world.get_look_target_node(), NAN), CharacterCommandResult.Status.BLOCKED, &"invalid_distance", "Follow rejects NaN stop distance")
+	_expect(player.Follow(world.get_look_target_node(), -0.5), CharacterCommandResult.Status.BLOCKED, &"invalid_distance", "Follow rejects negative stop distance")
+	var orb := world.get_look_target_node()
+	var dist_before := Vector2(player.global_position.x - orb.global_position.x, player.global_position.z - orb.global_position.z).length()
+	_expect(player.Follow(orb, 0.8), CharacterCommandResult.Status.ACCEPTED, &"following", "Follow accepts valid target")
+	await _wait_physics(35)
+	var dist_after := Vector2(player.global_position.x - orb.global_position.x, player.global_position.z - orb.global_position.z).length()
+	_check(dist_after < dist_before - 0.2, "Follow moves character toward target")
+	_expect(player.Stop(), CharacterCommandResult.Status.ACCEPTED, &"stopped", "Stop clears Follow")
+	await _wait_physics(10)
+	_check(player.Climb(Vector3(0, 0, 1), 1.0).status == CharacterCommandResult.Status.UNSUPPORTED, "Climb explicitly unsupported")
+	_expect(player.Climb(), CharacterCommandResult.Status.UNSUPPORTED, &"climb_not_implemented", "Climb reason stable")
+
+	# Config sanitization and capability flags.
+	await _reset_player()
+	_expect(player.ApplyMovementConfig(null), CharacterCommandResult.Status.BLOCKED, &"invalid_config", "null movement config rejected")
+	var cfg := default_config.duplicate(true) as CharacterMovementConfig
+	cfg.walk_speed = NAN
+	cfg.run_speed = 0.01
+	cfg.dash_speed = INF
+	cfg.terminal_fall_speed = NAN
+	cfg.move_to_timeout = NAN
+	cfg.move_to_max_height_delta = INF
+	cfg.follow_stop_distance = 99.0
+	cfg.stop_animation_deceleration = NAN
+	cfg.max_slope_degrees = INF
+	cfg.can_move = false
+	cfg.can_jump = false
+	cfg.can_dash = false
+	cfg.can_move_to = false
+	cfg.can_follow = false
+	cfg.can_climb = true
+	_expect(player.ApplyMovementConfig(cfg), CharacterCommandResult.Status.ACCEPTED, &"config_applied", "ApplyMovementConfig accepts sanitized config")
+	var applied := player.movement_config
+	_check_close(applied.walk_speed, 1.4, 0.001, "NaN walk_speed falls back")
+	_check_close(applied.run_speed, 1.4, 0.001, "too-small run_speed clamped and lifted to walk_speed")
+	_check_close(applied.dash_speed, 7.5, 0.001, "infinite dash_speed falls back")
+	_check_close(applied.terminal_fall_speed, 35.0, 0.001, "terminal_fall_speed sanitized")
+	_check_close(applied.move_to_timeout, 12.0, 0.001, "move_to_timeout sanitized")
+	_check_close(applied.move_to_max_height_delta, 3.0, 0.001, "move_to_max_height_delta sanitized")
+	_check_close(applied.follow_stop_distance, 2.0, 0.001, "follow_stop_distance clamped")
+	_check_close(applied.stop_animation_deceleration, 9.0, 0.001, "stop_animation_deceleration sanitized")
+	_check_close(applied.max_slope_degrees, 45.0, 0.001, "max_slope_degrees sanitized")
+	_expect(player.Move(Vector3(0, 0, 1), 1.4), CharacterCommandResult.Status.UNSUPPORTED, &"movement_disabled", "Move unsupported when disabled")
+	_expect(player.Jump(), CharacterCommandResult.Status.UNSUPPORTED, &"jump_disabled", "Jump unsupported when disabled")
+	_expect(player.Dash(Vector3(0, 0, 1)), CharacterCommandResult.Status.UNSUPPORTED, &"dash_disabled", "Dash unsupported when disabled")
+	_expect(player.MoveTo(Vector3(0, 0, 1)), CharacterCommandResult.Status.UNSUPPORTED, &"move_to_disabled", "MoveTo unsupported when disabled")
+	_expect(player.Follow(world.get_look_target_node()), CharacterCommandResult.Status.UNSUPPORTED, &"follow_disabled", "Follow unsupported when disabled")
+	_expect(player.Climb(), CharacterCommandResult.Status.UNSUPPORTED, &"climb_not_implemented", "Climb remains unsupported even with flag true")
+	# Disabling capabilities cancels active MoveTo.
+	_expect(player.ApplyMovementConfig(default_config), CharacterCommandResult.Status.ACCEPTED, &"config_applied", "default config restored")
+	_expect(player.MoveTo(Vector3(0, 0.02, 2.0), 2.0), CharacterCommandResult.Status.ACCEPTED, &"moving_to", "MoveTo starts before capability disable")
+	await _wait_physics(4)
+	cfg = default_config.duplicate(true) as CharacterMovementConfig
+	cfg.can_move_to = false
+	_expect(player.ApplyMovementConfig(cfg), CharacterCommandResult.Status.ACCEPTED, &"config_applied", "config with MoveTo disabled applied")
+	await _wait_physics(2)
+	_check(not player.is_move_to_active(), "disabling MoveTo capability cancels active MoveTo")
+	_check(player.get_last_move_to_result() != null and player.get_last_move_to_result().reason == &"move_to_disabled", "cancelled MoveTo reason recorded")
+	await _reset_player()
+	_section_done()
+
+
+func _test_camera() -> void:
+	_section("Independent orbit camera: yaw, pitch, smooth clamped zoom, collision")
+	await _reset_player()
+	_expect(cam.ResetCamera(), CharacterCommandResult.Status.ACCEPTED, &"camera_reset", "ResetCamera accepted")
+	_check_close(cam.GetYawDegrees(), 0.0, 0.01, "reset yaw defaults to 0")
+	_check_close(cam.GetPitchDegrees(), 12.0, 0.01, "reset pitch defaults to 12")
+	_check_close(cam.GetTargetDistance(), 3.6, 0.01, "reset distance defaults to 3.6")
+	_expect(cam.SetYawDegrees(370.0), CharacterCommandResult.Status.ACCEPTED, &"yaw_set", "yaw 370 accepted")
+	_check_close(cam.GetYawDegrees(), 10.0, 0.01, "yaw wraps into [0,360)")
+	_expect(cam.SetYawDegrees(-90.0), CharacterCommandResult.Status.ACCEPTED, &"yaw_set", "negative yaw accepted")
+	_check_close(cam.GetYawDegrees(), 270.0, 0.01, "negative yaw wraps")
+	_expect(cam.SetYawDegrees(NAN), CharacterCommandResult.Status.BLOCKED, &"invalid_yaw", "SetYaw rejects NaN")
+	_expect(cam.Orbit(Vector2(NAN, 0)), CharacterCommandResult.Status.BLOCKED, &"invalid_orbit", "Orbit rejects NaN")
+	_expect(cam.Orbit(Vector2(INF, 0)), CharacterCommandResult.Status.BLOCKED, &"invalid_orbit", "Orbit rejects infinity")
+	_expect(cam.SetYawDegrees(0.0), CharacterCommandResult.Status.ACCEPTED, &"yaw_set", "yaw reset to 0")
+
+	_expect(cam.SetPitchDegrees(1.0), CharacterCommandResult.Status.ACCEPTED, &"pitch_set", "pitch in range accepted")
+	_expect(cam.SetPitchDegrees(999.0), CharacterCommandResult.Status.CLAMPED, &"pitch_limited", "high pitch clamped")
+	_check_close(cam.GetPitchDegrees(), default_cam_max_pitch, 0.01, "pitch at configured max")
+	_expect(cam.SetPitchDegrees(-999.0), CharacterCommandResult.Status.CLAMPED, &"pitch_limited", "low pitch clamped")
+	_check_close(cam.GetPitchDegrees(), default_cam_min_pitch, 0.01, "pitch at configured min")
+	_expect(cam.SetPitchDegrees(NAN), CharacterCommandResult.Status.BLOCKED, &"invalid_pitch", "SetPitch rejects NaN")
+	_expect(cam.Orbit(Vector2(5.0, 999.0)), CharacterCommandResult.Status.CLAMPED, &"pitch_limited", "Orbit clamps pitch")
+	_check_close(cam.GetYawDegrees(), 5.0, 0.01, "Orbit still applies yaw when pitch clamped")
+	_expect(cam.Orbit(Vector2(-10.0, -200.0)), CharacterCommandResult.Status.CLAMPED, &"pitch_limited", "Orbit low pitch clamped")
+	_check_close(cam.GetYawDegrees(), 355.0, 0.01, "Orbit wraps negative yaw")
+	_expect(cam.ResetCamera(), CharacterCommandResult.Status.ACCEPTED, &"camera_reset", "camera reset")
+	# Configurable pitch limits at runtime.
+	cam.min_pitch_degrees = -30.0
+	cam.max_pitch_degrees = 40.0
+	_expect(cam.SetPitchDegrees(50.0), CharacterCommandResult.Status.CLAMPED, &"pitch_limited", "new max pitch limit respected")
+	_check_close(cam.GetPitchDegrees(), 40.0, 0.01, "pitch equals runtime max")
+	_expect(cam.SetPitchDegrees(-50.0), CharacterCommandResult.Status.CLAMPED, &"pitch_limited", "new min pitch limit respected")
+	_check_close(cam.GetPitchDegrees(), -30.0, 0.01, "pitch equals runtime min")
+	cam.min_pitch_degrees = default_cam_min_pitch
+	cam.max_pitch_degrees = default_cam_max_pitch
+	cam.ResetCamera()
+
+	# Distance clamps and zoom.
+	_expect(cam.SetDistance(999.0), CharacterCommandResult.Status.CLAMPED, &"distance_limited", "max distance clamp")
+	_check_close(cam.GetTargetDistance(), cam.max_distance, 0.01, "target distance at max")
+	_expect(cam.SetDistance(0.0), CharacterCommandResult.Status.CLAMPED, &"distance_limited", "min distance clamp")
+	_check_close(cam.GetTargetDistance(), cam.min_distance, 0.01, "target distance at min")
+	_expect(cam.SetDistance(NAN), CharacterCommandResult.Status.BLOCKED, &"invalid_distance", "SetDistance rejects NaN")
+	_expect(cam.SetDistance(3.6, false), CharacterCommandResult.Status.ACCEPTED, &"distance_set", "immediate distance set")
+	cam.ResetCamera()
+	_expect(cam.Zoom(1.0), CharacterCommandResult.Status.ACCEPTED, &"distance_set", "Zoom out accepted")
+	_check_close(cam.GetTargetDistance(), 4.6, 0.01, "Zoom updates target distance")
+	_check_close(cam.GetSpringArm().spring_length, 3.6, 0.01, "smooth zoom does not jump immediately")
+	var zoomed := await _wait_until(func() -> bool: return cam.GetSpringArm().spring_length > 3.65, 80)
+	_check(zoomed, "smooth zoom advances spring length over frames")
+	cam.zoom_smooth = default_cam_smooth
+	cam.ResetCamera()
+	_expect(cam.Zoom(999.0), CharacterCommandResult.Status.CLAMPED, &"zoom_limited", "Zoom clamps at max")
+	_check_close(cam.GetTargetDistance(), cam.max_distance, 0.01, "zoom target at max")
+	cam.ResetCamera()
+	_expect(cam.Zoom(-999.0), CharacterCommandResult.Status.CLAMPED, &"zoom_limited", "Zoom clamps at min")
+	_check_close(cam.GetTargetDistance(), cam.min_distance, 0.01, "zoom target at min")
+	_expect(cam.Zoom(NAN), CharacterCommandResult.Status.BLOCKED, &"invalid_zoom", "Zoom rejects NaN")
+	cam.ResetCamera()
+
+	# Follow target height.
+	_expect(cam.SetFollowTargetHeight(NAN), CharacterCommandResult.Status.BLOCKED, &"invalid_height", "follow height rejects NaN")
+	_expect(cam.SetFollowTargetHeight(999.0), CharacterCommandResult.Status.CLAMPED, &"height_limited", "follow height clamps")
+	_check_close(cam.follow_target_height, 4.0, 0.01, "follow height max")
+	_expect(cam.SetFollowTargetHeight(1.3), CharacterCommandResult.Status.ACCEPTED, &"height_set", "follow height accepted")
+	_check_close(cam.follow_target_height, 1.3, 0.01, "follow height applied")
+	cam.SetFollowTargetHeight(1.35)
+
+	# Presets and forward/right basis.
+	_expect(cam.SetPreset(&"front"), CharacterCommandResult.Status.ACCEPTED, &"camera_preset", "front preset")
+	_check_close(cam.GetYawDegrees(), 180.0, 0.01, "front preset yaw 180")
+	_check_vec(cam.GetForward(), Vector3(0, 0, -1), 0.01, "front preset forward -Z")
+	_expect(cam.SetPreset(&"right"), CharacterCommandResult.Status.ACCEPTED, &"camera_preset", "right preset")
+	_check_close(cam.GetYawDegrees(), 90.0, 0.01, "right preset yaw 90")
+	_check_vec(cam.GetForward(), Vector3(1, 0, 0), 0.01, "yaw 90 forward +X")
+	_check_vec(cam.GetRight(), Vector3(0, 0, -1), 0.01, "yaw 90 right -Z")
+	_check_vec(cam.GetPlanarBasis().x, Vector3(0, 0, -1), 0.01, "planar basis right column")
+	_check_vec(cam.GetPlanarBasis().z, Vector3(1, 0, 0), 0.01, "planar basis forward column")
+	_expect(cam.SetPreset(&"left"), CharacterCommandResult.Status.ACCEPTED, &"camera_preset", "left preset")
+	_check_close(cam.GetYawDegrees(), 270.0, 0.01, "left preset yaw 270")
+	_expect(cam.SetPreset(&"back"), CharacterCommandResult.Status.ACCEPTED, &"camera_preset", "back preset")
+	_check_close(cam.GetYawDegrees(), 0.0, 0.01, "back preset yaw 0")
+	_expect(cam.SetPreset(&"diagonal"), CharacterCommandResult.Status.BLOCKED, &"unknown_preset", "unknown preset rejected")
+	_check_close(cam.GetYawDegrees(), 0.0, 0.01, "rejected preset changes nothing")
+
+	# Collision: park character just inside the front perimeter wall with camera
+	# behind (yaw 0); the SpringArm must shorten camera distance.
+	await _reset_player()
+	var facing_before := rig.rotation.y
+	player.TeleportTo(Vector3(0.0, 0.02, -8.65), 0.0)
+	cam.ResetCamera()
+	await _wait_physics(20)
+	await _wait_process(3)
+	_check(cam.GetActualDistance() < 1.3, "camera collision shortens spring arm near perimeter wall (actual %.3f)" % cam.GetActualDistance())
+	_check(cam.GetActualDistance() >= 0.0, "collision distance non-negative")
+	_check_close(cam.GetTargetDistance(), 3.6, 0.01, "zoom target unchanged by collision")
+	await _reset_player()
+	await _wait_physics(20)
+	_check(cam.GetActualDistance() > 3.0, "camera returns toward target distance in open space (actual %.3f)" % cam.GetActualDistance())
+	_check_close(rig.rotation.y, facing_before, 0.0001, "camera edits never wrote character facing")
+	_check(player.is_on_floor(), "player settles after camera tests")
+	_section_done()
+
+
+func _test_input_and_touch() -> void:
+	_section("Keyboard/mouse/gamepad adapter and multitouch controls")
+	for action in [&"jump", &"dash", &"run", &"camera_reset", &"camera_preset_next", &"toggle_debug"]:
+		_check(InputMap.has_action(action), "runtime InputMap action '%s' exists" % String(action))
+	for legacy in [&"forward", &"backward", &"left", &"right", &"look_left", &"look_right", &"look_up", &"look_down", &"gamepad_zoom_in", &"gamepad_zoom_out"]:
+		_check(InputMap.has_action(legacy), "legacy/input action '%s' remains available" % String(legacy))
+	var jump_has_key := false
+	for ev in InputMap.action_get_events(&"jump"):
+		if ev is InputEventKey and (ev as InputEventKey).physical_keycode == KEY_SPACE:
+			jump_has_key = true
+	_check(jump_has_key, "jump action bound to Space")
+	var dash_has_key := false
+	for ev in InputMap.action_get_events(&"dash"):
+		if ev is InputEventKey and (ev as InputEventKey).physical_keycode == KEY_Q:
+			dash_has_key = true
+	_check(dash_has_key, "dash action bound to Q")
+
+	# Polling adapter: keyboard actions move camera-relative, run changes speed,
+	# release stops, jump action launches, F3-equivalent toggles overlay.
+	await _reset_player()
+	cam.ResetCamera()
+	var start := player.global_position
+	Input.action_press(&"forward")
+	await _wait_physics(12)
+	_check(player.global_position.z > start.z + 0.12, "pressed forward moves character camera-relative")
+	Input.action_press(&"run")
+	await _wait_physics(4)
+	_check(player.get_locomotion().get_current_animation() == &"Walk" or player.get_locomotion().get_current_animation() == &"Walk_Start", "run modifier still uses Walk fallback")
+	Input.action_release(&"forward")
+	Input.action_release(&"run")
+	await _wait_physics(12)
+	_check(player.get_horizontal_speed() < 0.1, "releasing forward stops movement")
+	_check(_action_log_contains(driver.get_action_log(), "source", "move"), "input driver logs move commands")
+	_check(_action_log_contains(driver.get_action_log(), "source", "stop"), "input driver logs stop commands")
+
+	# Jump and camera/debug action edges.
+	await _reset_player()
+	Input.action_press(&"jump")
+	await physics_frame
+	Input.action_release(&"jump")
+	await _wait_physics(2)
+	_check(player.global_position.y > 0.05 or not player.is_on_floor(), "jump action launches character")
+	await _wait_until(func() -> bool: return player.is_on_floor(), 150)
+	cam.ResetCamera()
+	driver._preset_index = 0
+	Input.action_press(&"camera_preset_next")
+	await physics_frame
+	Input.action_release(&"camera_preset_next")
+	await _wait_physics(2)
+	_check_close(cam.GetYawDegrees(), 180.0, 0.01, "camera_preset_next cycles to front preset")
+	Input.action_press(&"camera_reset")
+	await physics_frame
+	Input.action_release(&"camera_reset")
+	await _wait_physics(2)
+	_check_close(cam.GetYawDegrees(), 0.0, 0.01, "camera_reset action resets yaw")
+	var overlay_before := overlay.is_debug_enabled()
+	Input.action_press(&"toggle_debug")
+	await physics_frame
+	Input.action_release(&"toggle_debug")
+	await _wait_physics(2)
+	_check(overlay.is_debug_enabled() != overlay_before, "toggle_debug action toggles overlay")
+	Input.action_press(&"toggle_debug")
+	await physics_frame
+	Input.action_release(&"toggle_debug")
+	await _wait_physics(2)
+	_check(overlay.is_debug_enabled() == overlay_before, "toggle_debug action restores overlay state")
+
+	# Gamepad right stick orbit via existing actions.
+	await _reset_player()
+	cam.ResetCamera()
+	Input.action_press(&"look_right")
+	await _wait_physics(3)
+	Input.action_release(&"look_right")
+	await _wait_physics(1)
+	_check(cam.GetYawDegrees() > 0.5, "gamepad right stick orbits camera yaw")
+	cam.ResetCamera()
+
+	# Mouse drag requires right button; wheel zoom; free screen position.
+	await _reset_player()
+	cam.ResetCamera()
+	var free_pos := Vector2(500, 300)
+	_push_mouse_motion(free_pos, Vector2(60, 0), 0)
+	await _wait_process(1)
+	_check_close(cam.GetYawDegrees(), 0.0, 0.001, "left/unbuttoned mouse motion does not orbit when right-drag required")
+	_push_mouse_motion(free_pos, Vector2(50, 20), MOUSE_BUTTON_MASK_RIGHT)
+	await _wait_process(1)
+	_check_close(cam.GetYawDegrees(), 50.0 * driver.mouse_yaw_sensitivity, 0.05, "right mouse drag orbits yaw by sensitivity")
+	_check_close(cam.GetPitchDegrees(), 12.0 + 20.0 * driver.mouse_pitch_sensitivity, 0.05, "right mouse drag adjusts pitch by sensitivity")
+	var dist_before_wheel := cam.GetTargetDistance()
+	_push_mouse_button(free_pos, MOUSE_BUTTON_WHEEL_UP, true)
+	_push_mouse_button(free_pos, MOUSE_BUTTON_WHEEL_UP, false)
+	await _wait_process(1)
+	_check_close(cam.GetTargetDistance(), dist_before_wheel - driver.mouse_wheel_zoom_step, 0.02, "mouse wheel up zooms in")
+	_push_mouse_button(free_pos, MOUSE_BUTTON_WHEEL_DOWN, true)
+	_push_mouse_button(free_pos, MOUSE_BUTTON_WHEEL_DOWN, false)
+	await _wait_process(1)
+	_check_close(cam.GetTargetDistance(), dist_before_wheel, 0.02, "mouse wheel down zooms back out")
+
+	# Multitouch: joystick, jump button on separate finger, drag orbit, pinch zoom.
+	await _reset_player()
+	cam.ResetCamera()
+	touch.set_enabled(true)
+	touch.set_run_enabled(false)
+	var joy_center := touch.get_joystick_center()
+	var jump_center := touch.get_button_center(&"jump")
+	var dash_center := touch.get_button_center(&"dash")
+	var run_center := touch.get_button_center(&"run")
+	_check(not ui.is_screen_point_blocked(joy_center), "joystick region is not covered by UI")
+	_check(not ui.is_screen_point_blocked(jump_center), "jump button region is not covered by UI")
+	_push_touch(joy_center + Vector2(60, 0), 0, true)
+	await _wait_physics(2)
+	_check(touch.get_joystick_touch_id() == 0 and touch.is_joystick_active(), "touch index 0 captures joystick")
+	_check_close(touch.get_joystick_vector().x, 60.0 / CharacterTouchControls.JOYSTICK_RADIUS, 0.01, "joystick vector scaled by radius")
+	_check(touch.get_camera_touch_indices().is_empty() and touch.get_button_touch_indices().is_empty(), "joystick touch not also camera/button")
+	var joy_x0 := player.global_position.x
+	await _wait_physics(24)
+	_check(player.global_position.x > joy_x0 + 0.07, "joystick right moves character camera-relative (+X at yaw 0, dx=%.3f)" % (player.global_position.x - joy_x0))
+	_check(_action_log_contains(touch.get_action_log(), "action", "move"), "touch joystick logs Move command")
+
+	# Second finger on jump button while joystick remains captured.
+	_push_touch(jump_center, 1, true)
+	await _wait_physics(2)
+	_check(touch.get_button_touch_indices().has(1), "second finger captures jump button independently")
+	_check(touch.get_joystick_touch_id() == 0, "jump finger does not steal joystick")
+	_check(touch.get_camera_touch_indices().is_empty(), "action button finger is not treated as camera touch")
+	var jump_logged := false
+	for entry in touch.get_action_log():
+		if entry.get("action") == "jump" and entry.get("result", {}).get("status") == "accepted":
+			jump_logged = true
+	_check(jump_logged, "touch jump button invokes Jump public API")
+	_check(player.global_position.y > 0.05 or not player.is_on_floor(), "touch jump launches character")
+	_push_touch(jump_center, 1, false)
+	await _wait_physics(2)
+	_check(touch.get_button_touch_indices().is_empty() and touch.get_joystick_touch_id() == 0, "releasing button keeps joystick finger tracked")
+	_push_touch(joy_center + Vector2(60, 0), 0, false)
+	await _wait_physics(3)
+	_check(not touch.is_joystick_active() and touch.get_joystick_vector() == Vector2.ZERO, "releasing joystick clears stick state")
+	await _wait_until(func() -> bool: return player.is_on_floor(), 150)
+	player.Stop()
+	await _wait_physics(8)
+
+	# Dash and run touch buttons.
+	_push_touch(dash_center, 2, true)
+	await _wait_physics(2)
+	_check(touch.get_button_touch_indices().has(2), "dash finger tracked as button")
+	_check(player.is_dashing() or player.get_dash_cooldown_remaining() > 0.0, "touch dash invokes Dash and starts cooldown")
+	_push_touch(dash_center, 2, false)
+	await _wait_physics(30)
+	_push_touch(run_center, 3, true)
+	await _wait_physics(1)
+	_check(touch.is_run_enabled(), "touch run button toggles run on")
+	_push_touch(run_center, 3, false)
+	await _wait_physics(2)
+	_push_touch(run_center, 3, true)
+	await _wait_physics(1)
+	_check(not touch.is_run_enabled(), "touch run button toggles run off")
+	_push_touch(run_center, 3, false)
+	await _wait_physics(2)
+	player.Stop()
+	await _wait_physics(6)
+
+	# Camera drag orbit with a free finger. Keep tutorial-visible UI untouched
+	# (panel occupies x >= ~714 at 1152 width).
+	await _reset_player()
+	cam.ResetCamera()
+	_push_touch(Vector2(420, 300), 4, true)
+	await _wait_physics(1)
+	_check(touch.get_camera_touch_indices().size() == 1 and touch.get_camera_touch_indices().has(4), "free touch captures camera drag index")
+	_push_drag(Vector2(480, 300), 4, Vector2(60, 0))
+	await _wait_physics(1)
+	_check_close(cam.GetYawDegrees(), 60.0 * touch.touch_yaw_sensitivity, 0.05, "touch drag orbits camera yaw")
+	_check_close(cam.GetPitchDegrees(), 12.0, 0.01, "pure horizontal drag does not change pitch")
+	# Second camera finger enters pinch: first offset is captured without jump.
+	_push_touch(Vector2(680, 300), 5, true)
+	await _wait_physics(1)
+	_check(touch.get_camera_touch_indices().size() == 2, "second free finger adds pinch touch")
+	var yaw_before_pinch := cam.GetYawDegrees()
+	var target_before_pinch := cam.GetTargetDistance()
+	_push_drag(Vector2(580, 300), 5, Vector2(-100, 0))
+	await _wait_physics(1)
+	_check(cam.GetYawDegrees() == yaw_before_pinch, "pinch fingers do not rotate camera")
+	_check_close(cam.GetTargetDistance(), target_before_pinch + (200.0 - 100.0) * touch.pinch_zoom_factor, 0.02, "pinch-in zooms camera out")
+	_push_drag(Vector2(380, 300), 4, Vector2(-100, 0))
+	await _wait_physics(1)
+	_check_close(cam.GetTargetDistance(), target_before_pinch, 0.02, "pinch-out zooms camera back")
+	_push_touch(Vector2(380, 300), 4, false)
+	await _wait_physics(1)
+	_check(touch.get_camera_touch_indices().size() == 1 and touch.get_camera_touch_indices().has(5), "lifting one pinch finger keeps remaining finger tracked")
+	_push_touch(Vector2(580, 300), 5, false)
+	await _wait_physics(1)
+	_check(touch.get_camera_touch_indices().is_empty(), "lifting final camera finger clears camera touches")
+
+	# UI panel touch isolation (new touches and drags on UI never enter gameplay).
+	# Use the panel's outer margin so no interactive child control is pressed.
+	var panel_rect := ui.get_panel().get_global_rect()
+	var panel_margin := panel_rect.position + Vector2(3, 3)
+	_check(ui.is_screen_point_blocked(panel_margin), "UI panel reports blocked touch region")
+	_check(ui.is_screen_point_blocked(panel_rect.get_center()), "UI panel interior is blocked too")
+	var yaw_before_ui := cam.GetYawDegrees()
+	var dist_before_ui := cam.GetTargetDistance()
+	_push_touch(panel_margin, 6, true)
+	_push_drag(panel_margin + Vector2(40, 10), 6, Vector2(40, 10))
+	_push_touch(panel_margin + Vector2(40, 10), 6, false)
+	await _wait_physics(2)
+	_check(touch.get_camera_touch_indices().is_empty() and not touch.is_joystick_active() and touch.get_button_touch_indices().is_empty(), "panel touches never start camera/joystick/button gestures")
+	_check(cam.GetYawDegrees() == yaw_before_ui and cam.GetTargetDistance() == dist_before_ui, "panel touches do not orbit or zoom camera")
+
+	# Disabling controls releases all touch indices and stops active intent.
+	_push_touch(joy_center + Vector2(40, 0), 7, true)
+	await _wait_physics(2)
+	_check(touch.is_joystick_active(), "joystick active before disable")
+	_expect(touch.set_enabled(false), CharacterCommandResult.Status.ACCEPTED, &"touch_controls", "touch controls can be disabled")
+	_check(not touch.is_joystick_active() and touch.get_camera_touch_indices().is_empty() and touch.get_button_touch_indices().is_empty(), "disable releases all touches")
+	await _wait_physics(12)
+	_check(player.get_horizontal_speed() < 0.1, "disable stops movement (speed=%.3f)" % player.get_horizontal_speed())
+	_push_touch(joy_center + Vector2(40, 0), 7, true)
+	await _wait_physics(2)
+	_check(not touch.is_joystick_active(), "disabled overlay ignores new touches")
+	_push_touch(joy_center + Vector2(40, 0), 7, false)
+	touch.set_enabled(true)
+	await _wait_physics(2)
+	_check(touch.is_joystick_active() == false, "re-enabled controls start idle")
+	await _reset_player()
+	_section_done()
+
+
+func _test_rig() -> void:
+	_section("Rig guardrails, IK, look-at, body scales, secondary motion and reset")
+	await _reset_player(true)
+	rig.ResetPose()
+	await _guard_frames(2)
+	var profiles := rig.get_joint_profiles()
+	_check(profiles.size() == 20, "20 default joint profiles registered")
+	for expected in [&"Head", &"Neck", &"Ribcage", &"Waist", &"Upper_Arm.L", &"Lower_Arm.L", &"Tigh.L", &"Tigh.R", &"Shin.L", &"Foot.R", &"Mch_Eye.L"]:
+		_check(profiles.has(expected), "joint profile '%s' exists" % String(expected))
+	_check(not profiles.has(&"Thigh.L") and not profiles.has(&"Thigh.R"), "profiles use authored bone names Tigh.L/Tigh.R")
+	var head_profile := profiles[&"Head"] as JointProfile
+	_check(head_profile.mode == JointProfile.Mode.SWING_TWIST and is_equal_approx(head_profile.swing_limit_degrees, 45.0) and is_equal_approx(head_profile.twist_limit_degrees, 35.0), "Head default swing/twist limits 45/35")
+	var shin_profile := profiles[&"Shin.L"] as JointProfile
+	_check(shin_profile.mode == JointProfile.Mode.HINGE and is_equal_approx(shin_profile.hinge_min_degrees, -15.0) and is_equal_approx(shin_profile.hinge_max_degrees, 140.0), "Shin hinge limits -15/140")
+	_check(rig.GetTotalClampCount() == 0, "baseline animation produces no guardrail clamps at spawn")
+
+	# Both LOD skeletons preserve authored look-at/secondary modifiers.
+	for skeleton in rig.get_skeletons():
+		var head_look := false
+		var eye_looks := 0
+		var secondary_count := 0
+		for child in skeleton.get_children():
+			if child is LookAtModifier3D:
+				if (child as LookAtModifier3D).bone_name == &"Head":
+					head_look = true
+				else:
+					eye_looks += 1
+			elif child is SpringBoneSimulator3D or child.name == &"EyeJitterModifier" or (child.get_script() != null and String((child.get_script() as Script).resource_path).contains("wigglebone")):
+				secondary_count += 1
+		_check(head_look, "skeleton %s preserves Head LookAtModifier3D" % skeleton.name)
+		_check(eye_looks >= 1, "skeleton %s preserves eye LookAtModifier3D" % skeleton.name)
+		var nodes := rig.get_secondary_nodes()
+		_check(not nodes.is_empty(), "secondary motion modifiers discovered")
+		break
+	_check(world.get_look_target_node().is_in_group(&"look_target"), "authored look target is in look_target group")
+	_check(not bool(rig.GetLookTargetPaths().get("manual", true)), "manual look-at inactive initially")
+
+	# Joint validation and outcomes.
+	_expect(rig.SetJointPose(&"Head", Vector3(INF, 0, 0)), CharacterCommandResult.Status.BLOCKED, &"invalid_rotation", "SetJointPose rejects infinite rotation")
+	_expect(rig.SetJointPose(&"NoSuchBone", Vector3(1, 0, 0)), CharacterCommandResult.Status.BLOCKED, &"bone_not_found", "SetJointPose rejects unknown bone")
+	_expect(rig.SetJointPose(&"Root", Vector3(1, 0, 0)), CharacterCommandResult.Status.UNSUPPORTED, &"joint_not_profiled", "SetJointPose rejects unprofiled bone")
+	var unknown_state := rig.GetJointState(&"NoSuchBone")
+	_check(unknown_state.get("found") == false, "GetJointState reports missing bone")
+	var root_state := rig.GetJointState(&"Root")
+	_check(root_state.get("found") == true and root_state.get("profiled") == false, "Root bone exists without profile")
+	var head_state0 := rig.GetJointState(&"Head")
+	_check(head_state0.get("found") == true and head_state0.get("profiled") == true and head_state0.get("within_limit") == true, "Head state reports profile and limit status")
+	_check(head_state0.get("from_evaluated_pass") == true, "GetJointState uses modifier-evaluated delta when available")
+
+	_expect(rig.SetJointPose(&"Head", Vector3(120, 0, 0)), CharacterCommandResult.Status.CLAMPED, &"joint_limit", "SetJointPose clamps excessive Head rotation")
+	await _guard_frames(2)
+	_expect(rig.SetJointPose(&"Neck", Vector3(8, 0, 0)), CharacterCommandResult.Status.ACCEPTED, &"joint_pose_set", "SetJointPose accepts rotation inside limits")
+	var primary := rig.get_primary_skeleton()
+	var head_idx := primary.find_bone("Head")
+	var rest_q := primary.get_bone_rest(head_idx).basis.get_rotation_quaternion()
+	await rig.get_guards()[0].modification_processed
+	var final_head_q := primary.get_bone_pose_rotation(head_idx)
+	var final_head_delta := (rest_q.inverse() * final_head_q).normalized()
+	_check(head_profile.fits(final_head_delta), "final evaluated primary Head pose stays within configured joint limits inside modifier pass")
+	_check(rad_to_deg(final_head_delta.get_angle()) > 10.0, "primary Head pose is actually modified by manual layer")
+	var primary_state := rig.GetJointState(&"Head")
+	_check(primary_state.get("from_evaluated_pass") == true and primary_state.get("within_limit") == true, "GetJointState reports within_limit after evaluation")
+	var primary_guard := rig.get_guards()[0]
+	var secondary_guard := rig.get_guards()[1]
+	_check(primary_guard.manual_rotations.has(&"Head") and secondary_guard.manual_rotations.has(&"Head"), "manual joint delta is applied to both skeleton guards")
+	_check(secondary_guard.has_evaluated_delta(&"Head"), "secondary skeleton guard records evaluated Head delta")
+	var secondary_delta := secondary_guard.get_evaluated_delta(&"Head", final_head_delta)
+	_check(head_profile.fits(secondary_delta), "secondary Head evaluated delta also fits joint limits")
+	_check(rad_to_deg(secondary_delta.get_angle()) > 10.0, "secondary Head pose is actually modified")
+	# Wait for secondary pass this frame before touching other pose logic.
+	await rig.get_guards()[1].modification_processed
+	_expect(rig.ClearJointPose(&"Head"), CharacterCommandResult.Status.ACCEPTED, &"joint_pose_cleared", "ClearJointPose accepted")
+	await _guard_frames(2)
+	_check(not primary_guard.manual_rotations.has(&"Head") and not secondary_guard.manual_rotations.has(&"Head"), "ClearJointPose removes manual layer from both guards")
+	var cleared_state := rig.GetJointState(&"Head")
+	_check(cleared_state.get("within_limit") == true, "cleared Head remains within limits")
+	_check(rad_to_deg((cleared_state.get("delta_degrees", 999.0) as float) * PI / 180.0) < rad_to_deg(final_head_delta.get_angle()) + 1.0, "clearing manual Head pose reduces its delta")
+	rig.ClearJointPose(&"Neck")
+	await _guard_frames(2)
+	# Feed the guard layer an unclamped rotation directly (bypassing the rig's
+	# pre-clamp API) to prove final-pose guardrails actively clamp both LODs.
+	var clamps_before := rig.GetTotalClampCount()
+	var over_q := Quaternion(Vector3.RIGHT, deg_to_rad(120.0))
+	for guard in rig.get_guards():
+		guard.set_manual_delta(&"Head", over_q)
+	await _guard_frames(2)
+	_check(rig.GetTotalClampCount() >= clamps_before + 2, "clamp counter increments when guardrails clamp both LODs (before=%d after=%d)" % [clamps_before, rig.GetTotalClampCount()])
+	for guard in rig.get_guards():
+		var guarded_delta := guard.get_evaluated_delta(&"Head")
+		_check(guard.has_evaluated_delta(&"Head") and head_profile.fits(guarded_delta), "guardrail leaves over-limit Head delta within profile on skeleton %s" % guard.name)
+		guard.clear_manual_delta(&"Head")
+	await _guard_frames(2)
+
+	# Runtime limit edits with validation and restore.
+	_expect(rig.SetJointLimit(&"NoSuchBone", 10.0), CharacterCommandResult.Status.UNSUPPORTED, &"joint_not_profiled", "SetJointLimit rejects unknown profile")
+	_expect(rig.SetJointLimit(&"Head", 200.0, -5.0), CharacterCommandResult.Status.CLAMPED, &"limit_clamped", "SetJointLimit clamps out-of-range limits")
+	_check(is_equal_approx(head_profile.swing_limit_degrees, 180.0) and is_equal_approx(head_profile.twist_limit_degrees, 0.0), "SetJointLimit applied clamped values")
+	_expect(rig.SetJointLimit(&"Head", INF), CharacterCommandResult.Status.BLOCKED, &"invalid_limit", "SetJointLimit rejects infinite limit")
+	_check(is_equal_approx(head_profile.swing_limit_degrees, 180.0), "rejected SetJointLimit leaves previous limit")
+	_expect(rig.SetJointLimit(&"Head", 45.0, 35.0), CharacterCommandResult.Status.ACCEPTED, &"joint_limit_set", "SetJointLimit restores Head limits")
+	_expect(rig.SetJointLimit(&"Shin.L", NAN, NAN, 100.0, 20.0), CharacterCommandResult.Status.BLOCKED, &"invalid_limit", "SetJointLimit rejects max below min")
+	_check(is_equal_approx(shin_profile.hinge_min_degrees, -15.0) and is_equal_approx(shin_profile.hinge_max_degrees, 140.0), "invalid hinge edit leaves limits unchanged")
+	_expect(rig.SetJointLimit(&"Shin.L", NAN, NAN, -180.0, 180.0), CharacterCommandResult.Status.ACCEPTED, &"joint_limit_set", "SetJointLimit accepts hinge range")
+	_expect(rig.SetJointLimit(&"Shin.L", NAN, NAN, -15.0, 140.0), CharacterCommandResult.Status.ACCEPTED, &"joint_limit_set", "Shin limits restored")
+
+	# Reach IK with valid, unreachable and invalid inputs on both skeletons.
+	rig.ResetPose()
+	await _guard_frames(2)
+	var hand_l_idx := primary.find_bone("Hand.L")
+	var upper_l_idx := primary.find_bone("Upper_Arm.L")
+	var hand_l_world := primary.global_transform * primary.get_bone_global_pose(hand_l_idx).origin
+	var shoulder_l_world := primary.global_transform * primary.get_bone_global_pose(upper_l_idx).origin
+	var reachable_target := shoulder_l_world + Vector3(0.10, -0.22, 0.18)
+	_expect(rig.Reach(&"middle", reachable_target), CharacterCommandResult.Status.BLOCKED, &"invalid_hand", "Reach rejects invalid hand")
+	_expect(rig.Reach(&"left", Vector3(NAN, 0, 0)), CharacterCommandResult.Status.BLOCKED, &"invalid_target", "Reach rejects NaN target")
+	_expect(rig.Reach(&"left", reachable_target, Vector3(INF, 0, 0)), CharacterCommandResult.Status.BLOCKED, &"invalid_target", "Reach rejects infinite pole hint")
+	_expect(rig.Reach(&"left", reachable_target), CharacterCommandResult.Status.ACCEPTED, &"reach_set", "Reach accepts reachable left-hand target")
+	_check(rig.GetDebugChains().has(&"reach_left"), "left reach chain registered")
+	_force_guard_eval(1.0)
+	var left_info := rig.GetChainInfo(&"reach_left")
+	_check(not left_info.is_empty() and is_equal_approx(float(left_info.get("weight", 0.0)), 1.0), "left reach chain reaches full weight")
+	_check(left_info.get("clamped", true) == false, "reachable target not reported clamped")
+	_check(float(left_info.get("error", 9.0)) < 0.12, "left hand solves toward reachable target (error=%.3f)" % float(left_info.get("error", 9.0)))
+	var sec_left_info := secondary_guard.get_chain_info(&"reach_left")
+	_check(is_equal_approx(float(sec_left_info.get("weight", 0.0)), 1.0) and float(sec_left_info.get("error", 9.0)) < 0.12, "secondary skeleton also solves left reach chain (error=%.3f)" % float(sec_left_info.get("error", 9.0)))
+	# Actual hand after modified solve should be near target if guardrails permit.
+	var solved_hand_world := primary.global_transform * primary.get_bone_global_pose(hand_l_idx).origin
+	_check(solved_hand_world.distance_to(reachable_target) < 0.18, "primary Hand.L moves near requested world target (dist=%.3f)" % solved_hand_world.distance_to(reachable_target))
+
+	var far_target := hand_l_world + Vector3(10.0, 0.0, 0.0)
+	var far_res := rig.Reach(&"right", far_target)
+	_expect(far_res, CharacterCommandResult.Status.CLAMPED, &"reach_limit", "Reach clamps unreachable right-hand target")
+	_check(far_res.context.has("reachable_distance") and float(far_res.context["reachable_distance"]) > 0.2, "Reach result reports reachable shell distance")
+	_force_guard_eval(1.0)
+	var right_info := rig.GetChainInfo(&"reach_right")
+	_check(right_info.get("clamped", false) == true and is_equal_approx(float(right_info.get("weight", 0.0)), 1.0), "clamped target marked clamped and solved at full weight")
+	_check(float(right_info.get("error", 9.0)) < 0.12, "clamped reach still solves to reachable shell (error=%.3f)" % float(right_info.get("error", 9.0)))
+	_expect(rig.ReleaseReach(&"bogus"), CharacterCommandResult.Status.BLOCKED, &"invalid_hand", "ReleaseReach rejects invalid hand")
+	_expect(rig.ReleaseReach(&"left"), CharacterCommandResult.Status.ACCEPTED, &"reach_released", "ReleaseReach left accepted")
+	_check(not rig.GetDebugChains().has(&"reach_left"), "released chain removed from debug snapshot")
+	_expect(rig.ReleaseReach(&"right"), CharacterCommandResult.Status.ACCEPTED, &"reach_released", "ReleaseReach right accepted")
+
+	# Foot IK with validation, reach clamp and weight clamp.
+	rig.ResetPose()
+	await _guard_frames(2)
+	_check(not rig.is_foot_placement_enabled(), "foot placement starts disabled")
+	_expect(rig.SetFootPlacementEnabled(true), CharacterCommandResult.Status.ACCEPTED, &"foot_placement", "foot placement enabled")
+	_check(rig.is_foot_placement_enabled() == true, "foot placement flag true after enable")
+	_expect(rig.SetFootTarget(&"middle", Vector3.ZERO), CharacterCommandResult.Status.BLOCKED, &"invalid_side", "SetFootTarget rejects invalid side")
+	_expect(rig.SetFootTarget(&"left", Vector3(NAN, 0, 0)), CharacterCommandResult.Status.BLOCKED, &"invalid_target", "SetFootTarget rejects NaN target")
+	_expect(rig.SetFootTarget(&"left", Vector3.ZERO, NAN), CharacterCommandResult.Status.BLOCKED, &"invalid_weight", "SetFootTarget rejects NaN weight")
+	var foot_l_idx := primary.find_bone("Foot.L")
+	var foot_l_world := primary.global_transform * primary.get_bone_global_pose(foot_l_idx).origin
+	var foot_target_l := foot_l_world + Vector3(0.0, 0.10, 0.07)
+	_expect(rig.SetFootTarget(&"left", foot_target_l), CharacterCommandResult.Status.ACCEPTED, &"foot_target_set", "SetFootTarget accepts reachable left target")
+	_force_guard_eval(1.0)
+	var foot_info := rig.GetChainInfo(&"foot_left")
+	_check(is_equal_approx(float(foot_info.get("weight", 0.0)), 1.0) and float(foot_info.get("error", 9.0)) < 0.12, "left foot IK solves at full weight (error=%.3f)" % float(foot_info.get("error", 9.0)))
+	var sec_foot_info := secondary_guard.get_chain_info(&"foot_left")
+	_check(is_equal_approx(float(sec_foot_info.get("weight", 0.0)), 1.0) and float(sec_foot_info.get("error", 9.0)) < 0.12, "secondary skeleton solves foot IK too")
+	_expect(rig.SetFootTarget(&"right", foot_target_l, 2.0), CharacterCommandResult.Status.CLAMPED, &"weight_clamped", "SetFootTarget clamps weight above 1")
+	var far_foot := foot_target_l + Vector3(8.0, 0.0, 0.0)
+	_expect(rig.SetFootTarget(&"right", far_foot, 1.0), CharacterCommandResult.Status.CLAMPED, &"reach_limit", "SetFootTarget clamps unreachable target")
+	_expect(rig.ReleaseFootTarget(&"bad"), CharacterCommandResult.Status.BLOCKED, &"invalid_side", "ReleaseFootTarget rejects invalid side")
+	_expect(rig.ReleaseFootTarget(&"left"), CharacterCommandResult.Status.ACCEPTED, &"foot_target_released", "ReleaseFootTarget left accepted")
+	_check(not rig.GetDebugChains().has(&"foot_left"), "released foot chain removed")
+	_expect(rig.SetFootPlacementEnabled(false), CharacterCommandResult.Status.ACCEPTED, &"foot_placement", "foot placement disabled")
+	_check(not rig.is_foot_placement_enabled() and rig.GetDebugChains().is_empty(), "disabling foot placement clears foot chains")
+
+	# Look-at API routes both LOD skeletons and restores auto scanning.
+	_expect(rig.LookAt(Vector3(INF, 0, 0)), CharacterCommandResult.Status.BLOCKED, &"invalid_target", "LookAt rejects non-finite target")
+	_expect(rig.AimHead(Vector3(0, 1, 0), NAN), CharacterCommandResult.Status.BLOCKED, &"invalid_weight", "AimHead rejects NaN weight")
+	var look_target := Vector3(1.4, 1.45, 2.4)
+	_expect(rig.LookAt(look_target, true), CharacterCommandResult.Status.ACCEPTED, &"look_at_set", "LookAt accepted")
+	var look_paths := rig.GetLookTargetPaths()
+	_check(look_paths.get("manual") == true, "LookAt marks manual mode")
+	_check(String(look_paths.get("head", "")).contains("ManualLookTarget") and String(look_paths.get("eyes", "")).contains("ManualLookTarget"), "LookAt routes head and eyes to manual world helper")
+	var helper := rig.get_node_or_null("ManualLookTarget") as Node3D
+	_check(helper != null and helper.global_position.distance_to(look_target) < 0.001, "manual look helper positioned at target")
+	_expect(rig.AimHead(look_target, 1.0), CharacterCommandResult.Status.ACCEPTED, &"look_at_set", "AimHead accepted")
+	look_paths = rig.GetLookTargetPaths()
+	_check(String(look_paths.get("head", "")).contains("ManualLookTarget"), "AimHead keeps head target")
+	_check(String(look_paths.get("eyes", "")) != String(look_paths.get("head", "")), "AimHead routes eyes to point-view instead of head helper")
+	var aim_clamp := rig.AimHead(look_target, 2.0)
+	_expect(aim_clamp, CharacterCommandResult.Status.CLAMPED, &"weight_clamped", "AimHead clamps weight")
+	_check(is_equal_approx(float(aim_clamp.context.get("weight", -1.0)), 1.0), "AimHead clamp context reports weight 1")
+	_expect(rig.ClearLookAt(), CharacterCommandResult.Status.ACCEPTED, &"look_at_cleared", "ClearLookAt accepted")
+	_check(rig.GetLookTargetPaths().get("manual") == false, "ClearLookAt returns to auto look target scanning")
+
+	# Body parameters drive both guards/skeleton LODs and capsule/camera height.
+	app.ResetAppearance()
+	await _guard_frames(2)
+	_expect(app.SetBodyParameter(&"height", 1.10), CharacterCommandResult.Status.ACCEPTED, &"parameter_set", "height 1.10 accepted")
+	_expect(app.SetBodyParameter(&"limb_length", 1.10), CharacterCommandResult.Status.ACCEPTED, &"parameter_set", "limb_length 1.10 accepted")
+	_expect(app.SetBodyParameter(&"body_width", 0.95), CharacterCommandResult.Status.ACCEPTED, &"parameter_set", "body_width 0.95 accepted")
+	_expect(app.SetBodyParameter(&"head_size", 1.05), CharacterCommandResult.Status.ACCEPTED, &"parameter_set", "head_size 1.05 accepted")
+	await _guard_frames(2)
+	var sec := rig.get_secondary_skeleton()
+	var p_root_idx := primary.find_bone("Root")
+	var p_head_idx := primary.find_bone("Head")
+	var p_arm_idx := primary.find_bone("Upper_Arm.L")
+	var p_leg_idx := primary.find_bone("Tigh.L")
+	var s_root_idx := sec.find_bone("Root")
+	var s_head_idx := sec.find_bone("Head")
+	var s_arm_idx := sec.find_bone("Upper_Arm.L")
+	var s_leg_idx := sec.find_bone("Tigh.L")
+	await rig.get_guards()[0].modification_processed
+	var p_root_scale := primary.get_bone_pose_scale(p_root_idx)
+	var p_head_scale := primary.get_bone_pose_scale(p_head_idx)
+	var p_arm_scale := primary.get_bone_pose_scale(p_arm_idx)
+	var p_leg_scale := primary.get_bone_pose_scale(p_leg_idx)
+	_check_vec(p_root_scale, Vector3(0.95, 1.10, 0.95), 0.001, "primary Root scale carries width/height/width")
+	_check_vec(p_head_scale, Vector3(1.05, 1.05, 1.05), 0.001, "primary Head scale carries head_size")
+	_check_vec(p_arm_scale, Vector3(1.0, 1.10, 1.0), 0.001, "primary Upper_Arm scale carries limb_length along Y")
+	_check_vec(p_leg_scale, Vector3(1.0, 1.10, 1.0), 0.001, "primary Tigh scale carries limb_length along Y")
+	await rig.get_guards()[1].modification_processed
+	var s_root_scale := sec.get_bone_pose_scale(s_root_idx)
+	var s_head_scale := sec.get_bone_pose_scale(s_head_idx)
+	var s_arm_scale := sec.get_bone_pose_scale(s_arm_idx)
+	var s_leg_scale := sec.get_bone_pose_scale(s_leg_idx)
+	_check_vec(s_root_scale, Vector3(0.95, 1.10, 0.95), 0.001, "secondary Root scale committed in its modifier pass")
+	_check_vec(s_head_scale, Vector3(1.05, 1.05, 1.05), 0.001, "secondary Head scale committed in its modifier pass")
+	_check_vec(s_arm_scale, Vector3(1.0, 1.10, 1.0), 0.001, "secondary Upper_Arm scale committed")
+	_check_vec(s_leg_scale, Vector3(1.0, 1.10, 1.0), 0.001, "secondary Tigh scale committed")
+	var leg_ext := app.get_last_leg_extension()
+	_check(leg_ext > 0.005 and leg_ext <= 0.2, "leg extension offset computed (%.4f m)" % leg_ext)
+	_check_close(rig.position.y, leg_ext, 0.0001, "ModelPivot visual offset follows leg extension")
+	var capsule := (player.get_node("CollisionShape3D") as CollisionShape3D).shape as CapsuleShape3D
+	_check(capsule != null and capsule.height > 1.85 and capsule.radius < 0.30, "collision capsule height/radius follow body parameters")
+	_check(cam.follow_target_height > 1.35, "camera follow target height follows taller body")
+	# Stabilize: guard frames must not compound scales tick after tick.
+	await _guard_frames(3)
+	await rig.get_guards()[0].modification_processed
+	_check_vec(primary.get_bone_pose_scale(p_root_idx), Vector3(0.95, 1.10, 0.95), 0.001, "Root scale remains stable across frames")
+	_check_vec(primary.get_bone_pose_scale(p_head_idx), Vector3(1.05, 1.05, 1.05), 0.001, "Head scale remains stable across frames")
+	await rig.get_guards()[1].modification_processed
+	_check_vec(sec.get_bone_pose_scale(s_head_idx), Vector3(1.05, 1.05, 1.05), 0.001, "secondary Head scale remains stable across frames")
+	app.ResetAppearance()
+	await _guard_frames(2)
+	await rig.get_guards()[0].modification_processed
+	_check_vec(primary.get_bone_pose_scale(p_root_idx), Vector3.ONE, 0.001, "reset appearance restores Root scale")
+	await rig.get_guards()[1].modification_processed
+	_check_vec(sec.get_bone_pose_scale(s_root_idx), Vector3.ONE, 0.001, "reset appearance restores secondary Root scale")
+
+	# Secondary motion toggle touches modifiers on both skeletons.
+	_check(rig.is_secondary_enabled(), "secondary motion enabled by default")
+	var secondary_nodes := rig.get_secondary_nodes()
+	_check(not secondary_nodes.is_empty(), "rig exposes secondary motion modifiers")
+	_expect(rig.SetSecondaryEnabled(false), CharacterCommandResult.Status.ACCEPTED, &"secondary_motion", "SetSecondaryEnabled(false) accepted")
+	_check(not rig.is_secondary_enabled(), "secondary flag false after disable")
+	var all_inactive := true
+	for node in secondary_nodes:
+		if is_instance_valid(node) and "active" in node and bool(node.get("active")):
+			all_inactive = false
+	_check(all_inactive, "all secondary modifiers inactive while disabled")
+	_expect(rig.SetSecondaryEnabled(true), CharacterCommandResult.Status.ACCEPTED, &"secondary_motion", "SetSecondaryEnabled(true) accepted")
+	_check(rig.is_secondary_enabled(), "secondary flag true after enable")
+	var all_active := true
+	for node in secondary_nodes:
+		if is_instance_valid(node) and "active" in node and not bool(node.get("active")):
+			all_active = false
+	_check(all_active, "all secondary modifiers active again")
+
+	# ResetPose clears manual joints, IK, feet and look-at on both guards.
+	rig.SetJointPose(&"Head", Vector3(30, 0, 0))
+	rig.Reach(&"left", reachable_target)
+	rig.SetFootPlacementEnabled(true)
+	rig.SetFootTarget(&"left", foot_target_l)
+	rig.LookAt(look_target)
+	await _guard_frames(1)
+	_expect(rig.ResetPose(), CharacterCommandResult.Status.ACCEPTED, &"pose_reset", "ResetPose accepted")
+	_check(primary_guard.manual_rotations.is_empty() and secondary_guard.manual_rotations.is_empty(), "ResetPose clears manual deltas on both guards")
+	_check(rig.GetDebugChains().is_empty(), "ResetPose clears all IK chains immediately")
+	_check(rig.GetLookTargetPaths().get("manual") == false, "ResetPose restores automatic look-at")
+	_check(rig.is_foot_placement_enabled(), "ResetPose keeps the foot placement feature toggle")
+	rig.SetFootPlacementEnabled(false)
+	_check(rig.GetDebugChains().is_empty(), "disabling foot placement after reset clears automatic chains")
+	await _guard_frames(2)
+	_check(rig.GetJointState(&"Head").get("within_limit") == true, "joints remain valid after ResetPose")
+	_check(rig.GetDebugChains().is_empty(), "no chains re-added after foot placement disabled")
+	await _reset_player(true)
+	_section_done()
+
+
+func _test_appearance() -> void:
+	_section("Appearance registry, slots, tints, body parameters, morphs, presets and persistence")
+	await _reset_player(true)
+	await _guard_frames(2)
+	app.ResetAppearance()
+	await _guard_frames(2)
+
+	# Stable registry and asset provenance validation.
+	var slots := app.get_slots()
+	_check(Array(slots) == AppearanceManager.SLOTS, "appearance exposes the seven required slots in order")
+	var defaults := {&"body": &"rosalie_body", &"face": &"rosalie_face", &"hair": &"rosalie_hair", &"upper_clothing": &"rosalie_upper_outfit", &"lower_clothing": &"rosalie_lower_outfit", &"footwear": &"rosalie_boots", &"accessory": &"none"}
+	for slot_name in AppearanceManager.SLOTS:
+		var slot := StringName(slot_name)
+		var ids := app.get_asset_ids(slot)
+		_check(ids.size() >= 1, "slot '%s' has at least one stable asset id" % slot_name)
+		_check(app.get_equipped(slot) == defaults[slot], "slot '%s' default equipped id is stable" % slot_name)
+		var default_asset := app.get_asset(slot, defaults[slot])
+		_check(default_asset != null and default_asset.id == defaults[slot] and default_asset.slot == slot, "default asset#pragma metadata resolves for '%s'" % slot_name)
+		if default_asset != null:
+			_check(not default_asset.license.is_empty() and not default_asset.provenance.is_empty(), "asset '%s' documents license/provenance" % String(default_asset.id))
+			if slot != &"accessory":
+				_check(default_asset.kind == &"authored" and default_asset.replaceable == false and default_asset.required_slot == true, "authored slot '%s' is required/non-replaceable" % slot_name)
+	var accessory_ids := app.get_asset_ids(&"accessory")
+	_check(accessory_ids.has(&"none") and accessory_ids.has(&"test_ribbon_crimson") and accessory_ids.has(&"test_ribbon_azure"), "accessory slot exposes empty and two original test ribbons")
+	for ribbon_id in [&"test_ribbon_crimson", &"test_ribbon_azure"]:
+		var ribbon := app.get_asset(&"accessory", ribbon_id)
+		_check(ribbon != null and ribbon.kind == &"test_original" and ribbon.replaceable and ribbon.generator == &"ribbon", "test ribbon '%s' is procedural and replaceable" % String(ribbon_id))
+		_check(ribbon != null and ribbon.license.contains("MIT") and ribbon.provenance.contains("primitive"), "test ribbon '%s' has honest MIT/primitive provenance" % String(ribbon_id))
+	_expect(app.ValidateAsset(&"rosalie_body"), CharacterCommandResult.Status.ACCEPTED, &"asset_valid", "ValidateAsset accepts authored body id")
+	_expect(app.ValidateAsset(&"test_ribbon_crimson"), CharacterCommandResult.Status.ACCEPTED, &"asset_valid", "ValidateAsset finds accessory by id")
+	_expect(app.ValidateAsset(&"none", &"accessory"), CharacterCommandResult.Status.ACCEPTED, &"asset_valid", "ValidateAsset accepts empty accessory")
+	_expect(app.ValidateAsset(&"rosalie_body", &"accessory"), CharacterCommandResult.Status.BLOCKED, &"asset_not_found", "ValidateAsset rejects wrong slot")
+	_expect(app.ValidateAsset(&"not_an_asset"), CharacterCommandResult.Status.BLOCKED, &"asset_not_found", "ValidateAsset rejects unknown asset")
+	var contract := app.get_contract()
+	_check(contract != null and contract.bone_count == 141 and contract.version == SkeletonContract.CURRENT_VERSION and contract.fingerprint.length() == 64, "skeleton contract records shared bone count/version and SHA-256 rest fingerprint")
+	_check(app.get_primary_skeleton() != null and app.get_primary_skeleton().get_bone_count() == 141, "appearance binds primary skeleton contract")
+
+	# Authored slots reject replacement/removal honestly; accessory swaps for real.
+	_expect(app.Equip(&"body", &"rosalie_body"), CharacterCommandResult.Status.ACCEPTED, &"already_equipped", "equipping current authored asset is idempotent")
+	_expect(app.Equip(&"body", &"test_ribbon_crimson"), CharacterCommandResult.Status.BLOCKED, &"asset_not_found", "authored slot has no ribbon asset")
+	_expect(app.Unequip(&"body"), CharacterCommandResult.Status.UNSUPPORTED, &"required_slot", "Unequip rejects required authored slot")
+	_expect(app.Equip(&"unknown_slot", &"none"), CharacterCommandResult.Status.UNSUPPORTED, &"unknown_slot", "Equip rejects unknown slot")
+	_expect(app.Unequip(&"unknown_slot"), CharacterCommandResult.Status.UNSUPPORTED, &"unknown_slot", "Unequip rejects unknown slot")
+	_expect(app.Equip(&"accessory", &"none"), CharacterCommandResult.Status.ACCEPTED, &"already_unequipped", "empty accessory unequip is idempotent")
+	_check(app.get_accessory_meshes().is_empty(), "no accessory meshes before equip")
+	_expect(app.Equip(&"accessory", &"test_ribbon_crimson"), CharacterCommandResult.Status.ACCEPTED, &"equipped", "equip crimson ribbon accepted")
+	_check(app.get_equipped(&"accessory") == &"test_ribbon_crimson", "crimson ribbon equipped id recorded")
+	var crimson_meshes := app.get_accessory_meshes()
+	_check(crimson_meshes.size() == 10, "crimson ribbon creates five pieces on both LOD skeletons (got %d)" % crimson_meshes.size())
+	var attachments_by_parent := {}
+	for mesh_node in crimson_meshes:
+		_check(is_instance_valid(mesh_node) and mesh_node.is_in_group(&"character_accessory"), "ribbon piece is valid and in character_accessory group")
+		var parent := mesh_node.get_parent()
+		if parent is BoneAttachment3D:
+			attachments_by_parent[parent.get_parent()] = parent.bone_name
+		if mesh_node.material_override is StandardMaterial3D:
+			_check((mesh_node.material_override as StandardMaterial3D).albedo_color.is_equal_approx(Color(0.78, 0.12, 0.16, 1.0)), "crimson ribbon material uses asset color")
+	var crimson_attachments := 0
+	for skey in attachments_by_parent:
+		if attachments_by_parent[skey] == &"Head":
+			crimson_attachments += 1
+	_check(crimson_attachments == 2 and attachments_by_parent.has(rig.get_primary_skeleton()) and attachments_by_parent.has(rig.get_secondary_skeleton()), "ribbon attaches to Head on both LOD skeletons")
+	# LOD partition: first five high-only, next five low-only at MEDIUM ranges.
+	var high_ribbon := 0
+	var low_ribbon := 0
+	for mesh_node in crimson_meshes:
+		if mesh_node.visibility_range_end > 0.0 and is_zero_approx(mesh_node.visibility_range_begin):
+			high_ribbon += 1
+		elif mesh_node.visibility_range_begin > 0.0 and is_zero_approx(mesh_node.visibility_range_end):
+			low_ribbon += 1
+	_check(high_ribbon == 5 and low_ribbon == 5, "ribbon pieces split 5 high / 5 low LOD ranges")
+	_expect(app.Equip(&"accessory", &"test_ribbon_crimson"), CharacterCommandResult.Status.ACCEPTED, &"already_equipped", "re-equipping same ribbon is idempotent")
+	_check(app.get_accessory_meshes().size() == 10, "idempotent ribbon equip keeps 10 pieces")
+	_expect(app.Equip(&"accessory", &"test_ribbon_azure"), CharacterCommandResult.Status.ACCEPTED, &"equipped", "swap to azure ribbon accepted")
+	await _wait_process(2)
+	_check(app.get_equipped(&"accessory") == &"test_ribbon_azure" and app.get_accessory_meshes().size() == 10, "azure ribbon swapped with 10 pieces")
+	var azure_color_ok := true
+	for mesh_node in app.get_accessory_meshes():
+		if not (mesh_node.material_override is StandardMaterial3D) or not (mesh_node.material_override as StandardMaterial3D).albedo_color.is_equal_approx(Color(0.12, 0.40, 0.82, 1.0)):
+			azure_color_ok = false
+	_check(azure_color_ok, "azure ribbon uses azure material color")
+	_check(root.get_tree().get_nodes_in_group(&"character_accessory").size() == 10, "old crimson nodes left the character_accessory group after swap")
+	_expect(app.Equip(&"accessory", &"none"), CharacterCommandResult.Status.ACCEPTED, &"unequipped", "empty accessory slot accepted")
+	await _wait_process(2)
+	_check(app.get_equipped(&"accessory") == &"none" and app.get_accessory_meshes().is_empty() and root.get_tree().get_nodes_in_group(&"character_accessory").is_empty(), "removing accessory clears generated nodes and group")
+	_expect(app.Unequip(&"accessory"), CharacterCommandResult.Status.ACCEPTED, &"already_unequipped", "removing already empty accessory idempotent")
+
+	# Colors override authored shader materials without editing originals.
+	_check(app.get_color(&"hair").is_equal_approx(Color.WHITE) and app.get_material_override_count(&"hair") == 0, "tints default to neutral white with no overrides")
+	var hair_color := Color(1.0, 0.55, 0.72, 1.0)
+	_expect(app.SetColor(&"hair", hair_color), CharacterCommandResult.Status.ACCEPTED, &"color_set", "SetColor hair accepted")
+	_check(app.get_color(&"hair").is_equal_approx(hair_color) and app.get_material_override_count(&"hair") > 0, "hair tint recorded and overrides material")
+	var hair_high := rig.get_visuals().find_child("Hair_Highpoly", true, false) as MeshInstance3D
+	var hair_override := hair_high.get_surface_override_material(0) as ShaderMaterial if hair_high != null else null
+	_check(hair_override != null and hair_override.shader != null and hair_override.shader.resource_path == AppearanceManager.TINT_SHADER_PATH, "hair override uses tint-capable cell shader copy")
+	_check(hair_override != null and (hair_override.get_shader_parameter("albedo_color") as Color).is_equal_approx(hair_color), "hair override carries albedo_color tint parameter")
+	var original_hair_material := hair_high.mesh.surface_get_material(0) if hair_high != null and hair_high.mesh != null else null
+	_check(original_hair_material != null and original_hair_material.resource_path.ends_with("Hair_Material.tres"), "original authored hair material resource remains the mesh source")
+	_expect(app.SetColor(&"eyes", Color(1.0, 0.85, 0.45, 1.0)), CharacterCommandResult.Status.ACCEPTED, &"color_set", "SetColor eyes accepted")
+	_expect(app.SetColor(&"skin", Color(1.0, 0.9, 0.82, 1.0)), CharacterCommandResult.Status.ACCEPTED, &"color_set", "SetColor skin accepted")
+	_check(app.get_material_override_count(&"eyes") > 0 and app.get_material_override_count(&"skin") > 0, "eye and skin tints override matching surfaces")
+	_expect(app.SetColor(&"hat", Color.WHITE), CharacterCommandResult.Status.UNSUPPORTED, &"unknown_color_channel", "unknown tint channel rejected")
+	_expect(app.SetColor(&"hair", Color(NAN, 0.5, 0.5, 1.0)), CharacterCommandResult.Status.BLOCKED, &"invalid_color", "non-finite tint rejected")
+	var clamped_tint := app.SetColor(&"hair", Color(2.5, -1.0, 0.5, 0.2))
+	_expect(clamped_tint, CharacterCommandResult.Status.CLAMPED, &"color_clamped", "out-of-range tint clamped")
+	_check(app.get_color(&"hair").is_equal_approx(Color(2.0, 0.0, 0.5, 1.0)) and is_equal_approx(float(clamped_tint.context.get("color", Color.BLACK).a), 1.0), "clamped tint applied [0,2] with alpha 1")
+	_expect(app.SetColor(&"hair", Color.WHITE), CharacterCommandResult.Status.ACCEPTED, &"color_set", "neutral hair tint accepted")
+	_check(app.get_material_override_count(&"hair") == 0, "neutral tint clears hair override count")
+	_check(hair_high.get_surface_override_material(0) == null, "neutral tint removes surface override material")
+	_expect(app.SetColor(&"eyes", Color.WHITE), CharacterCommandResult.Status.ACCEPTED, &"color_set", "eyes tint reset")
+	_expect(app.SetColor(&"skin", Color.WHITE), CharacterCommandResult.Status.ACCEPTED, &"color_set", "skin tint reset")
+	_check(app.get_material_override_count(&"eyes") == 0 and app.get_material_override_count(&"skin") == 0, "all neutral tints clear override counts")
+
+	# Bounded body parameters synchronize both guards, model pivot and capsule.
+	_check(app.get_body_parameters().values().all(func(v: Variant) -> bool: return is_equal_approx(float(v), 1.0)), "body parameters default to 1")
+	_expect(app.SetBodyParameter(&"height", NAN), CharacterCommandResult.Status.BLOCKED, &"invalid_parameter_value", "SetBodyParameter rejects NaN")
+	_expect(app.SetBodyParameter(&"tail_length", 1.0), CharacterCommandResult.Status.UNSUPPORTED, &"unknown_body_parameter", "SetBodyParameter rejects unknown parameter")
+	var height_clamped := app.SetBodyParameter(&"height", 9.0)
+	_expect(height_clamped, CharacterCommandResult.Status.CLAMPED, &"parameter_clamped", "height clamps high")
+	_check(is_equal_approx(float(app.get_body_parameters().get("height", 0.0)), 1.15) and is_equal_approx(float(height_clamped.context.get("applied", 0.0)), 1.15), "height clamped to upper bound 1.15")
+	_expect(app.SetBodyParameter(&"limb_length", 0.1), CharacterCommandResult.Status.CLAMPED, &"parameter_clamped", "limb_length clamps low")
+	_expect(app.SetBodyParameter(&"body_width", 3.0), CharacterCommandResult.Status.CLAMPED, &"parameter_clamped", "body_width clamps high")
+	_expect(app.SetBodyParameter(&"head_size", 0.1), CharacterCommandResult.Status.CLAMPED, &"parameter_clamped", "head_size clamps low")
+	var current_params := app.get_body_parameters()
+	_check(is_equal_approx(float(current_params["height"]), 1.15) and is_equal_approx(float(current_params["limb_length"]), 0.85) and is_equal_approx(float(current_params["body_width"]), 1.15) and is_equal_approx(float(current_params["head_size"]), 0.80), "all four body parameters hold clamped bounds")
+	_check(app.get_last_leg_extension() < 0.0 and app.get_last_leg_extension() >= -0.12, "shorter limbs offset root negatively within clamp")
+	var capsule_shape := (player.get_node("CollisionShape3D") as CollisionShape3D).shape as CapsuleShape3D
+	_check(capsule_shape != null and is_equal_approx(capsule_shape.height, 1.72 * 1.15 + app.get_last_leg_extension()) and is_equal_approx(capsule_shape.radius, 0.30 * 1.15), "capsule synchronized with clamped body parameters (height=%.3f radius=%.3f)" % [capsule_shape.height if capsule_shape != null else -1.0, capsule_shape.radius if capsule_shape != null else -1.0])
+	_expect(app.ResetAppearance(), CharacterCommandResult.Status.ACCEPTED, &"state_valid", "ResetAppearance restores built-in defaults")
+	await _guard_frames(2)
+	_check(is_equal_approx(app.get_last_leg_extension(), 0.0) and is_zero_approx(rig.position.y), "reset body state clears leg extension and pivot offset")
+	_check(app.get_body_parameters().values().all(func(v: Variant) -> bool: return is_equal_approx(float(v), 1.0)), "reset restores all body parameters to 1")
+
+	# Facial morphs map only to actual imported blend shapes; Basis is reserved.
+	var face := rig.get_face_animator()
+	_check(face != null, "FaceAnimator exists on rig")
+	var morph_names := face.get_morph_shapes() if face != null else PackedStringArray()
+	_check(morph_names.size() == 34, "exactly 34 imported morph shapes exposed (got %d)" % morph_names.size())
+	_check(morph_names.has("Mounth_Smile") and not morph_names.has("Basis") and not face.has_morph_shape(&"Basis"), "Mounth_Smile exposed; Basis excluded")
+	var high_body := rig.get_visuals().find_child("Body_Highpoly", true, false) as MeshInstance3D
+	var low_body := rig.get_visuals().find_child("Body_Lowpoly", true, false) as MeshInstance3D
+	_check(high_body != null and high_body.mesh != null and high_body.mesh.get_blend_shape_count() == 34, "high-poly body contains the 34 imported blend shapes")
+	_check(low_body != null and low_body.mesh != null and low_body.mesh.get_blend_shape_count() == 0, "low-poly body has no blend shapes")
+	var old_fade := face.fade_speed if face != null else 6.0
+	if face != null:
+		face.fade_speed = 10000.0
+	_expect(app.SetBodyParameter(&"morph:Basis", 0.5), CharacterCommandResult.Status.BLOCKED, &"reserved_morph", "morph:Basis rejected as reserved")
+	_expect(app.SetBodyParameter(&"morph:NotARealShape", 0.5), CharacterCommandResult.Status.BLOCKED, &"unknown_morph", "unknown facial morph rejected")
+	_expect(app.SetBodyParameter(&"morph:Mounth_Smile", 0.65), CharacterCommandResult.Status.ACCEPTED, &"morph_set", "Mounth_Smile 0.65 accepted")
+	_check(is_equal_approx(float(app.get_morphs().get("Mounth_Smile", 0.0)), 0.65), "morph weight recorded in state")
+	await _wait_process(3)
+	var smile_idx: int = -1
+	if high_body != null and high_body.mesh != null:
+		for shape_i in high_body.mesh.get_blend_shape_count():
+			if high_body.mesh.get_blend_shape_name(shape_i) == "Mounth_Smile":
+				smile_idx = shape_i
+				break
+	var smile_value: float = -1.0
+	if high_body != null and smile_idx >= 0:
+		smile_value = high_body.get_blend_shape_value(smile_idx)
+	_check(smile_idx >= 0 and smile_value >= 0.64, "manual morph reaches high-poly blend shape (value=%.2f)" % smile_value)
+	var smile_clamped := app.SetBodyParameter(&"morph:Mounth_Smile", 2.0)
+	_expect(smile_clamped, CharacterCommandResult.Status.CLAMPED, &"morph_clamped", "morph weight above 1 clamps")
+	_check(is_equal_approx(float(app.get_morphs().get("Mounth_Smile", 0.0)), 1.0), "clamped morph weight stored as 1")
+	_expect(app.SetBodyParameter(&"morph:Mounth_Smile", 0.0), CharacterCommandResult.Status.ACCEPTED, &"morph_set", "morph zero accepted")
+	_check(not app.get_morphs().has("Mounth_Smile"), "zero morph removes active morph entry")
+	if face != null:
+		face.fade_speed = old_fade
+
+	# Versioned presets, migration, transactional rejection and data-only save/load.
+	var preset_ids := app.get_preset_ids()
+	_check(preset_ids.has("default") and preset_ids.has("test_styled"), "versioned presets default/test_styled are discoverable")
+	_expect(app.LoadPreset(&"missing_preset"), CharacterCommandResult.Status.BLOCKED, &"preset_not_found", "unknown preset rejected")
+	_expect(app.LoadPreset(&"../escape"), CharacterCommandResult.Status.BLOCKED, &"invalid_preset_id", "unsafe preset id rejected")
+	var styled := app.LoadPreset(&"test_styled")
+	_expect(styled, CharacterCommandResult.Status.ACCEPTED, &"preset_loaded", "test_styled preset loads cleanly")
+	_check(app.get_active_preset_id() == &"test_styled" and String(app.get_state().get("id")) == "test_styled", "active preset id tracks loaded preset")
+	var styled_params := app.get_body_parameters()
+	_check(is_equal_approx(float(styled_params["height"]), 1.05) and is_equal_approx(float(styled_params["limb_length"]), 1.04) and is_equal_approx(float(styled_params["head_size"]), 1.06), "styled preset body parameters applied")
+	_check(is_equal_approx(float(app.get_morphs().get("Mounth_Smile", 0.0)), 0.65), "styled preset facial morph applied")
+	_check(app.get_color(&"hair").is_equal_approx(Color(1.0, 0.78, 0.86, 1.0)) and app.get_color(&"eyes").is_equal_approx(Color(1.0, 0.86, 0.55, 1.0)), "styled preset tints applied")
+	_check(app.get_equipped(&"accessory") == &"test_ribbon_crimson" and app.get_accessory_meshes().size() == 10, "styled preset equips crimson ribbon on both LODs")
+	_check(app.get_material_override_count(&"hair") > 0 and app.get_material_override_count(&"eyes") > 0, "styled preset material overrides active")
+	var before_bad := app.get_state()
+	var bad_equipment := app.get_state()
+	(bad_equipment["equipment"] as Dictionary)["accessory"] = "missing_ribbon"
+	_expect(app.SetAppearance(bad_equipment), CharacterCommandResult.Status.BLOCKED, &"asset_not_found", "invalid equipment state rejected")
+	_check(JSON.stringify(app.get_state()) == JSON.stringify(before_bad), "failed SetAppearance leaves previous appearance untouched")
+	for bad_version in [1.5, "abc", null]:
+		var bad_schema := app.get_state()
+		bad_schema["schema_version"] = bad_version
+		_expect(app.SetAppearance(bad_schema), CharacterCommandResult.Status.BLOCKED, &"unsupported_schema", "schema_version '%s' rejected" % str(bad_version))
+		_check(JSON.stringify(app.get_state()) == JSON.stringify(before_bad), "rejected schema leaves appearance untouched")
+	var bad_morph := app.get_state()
+	(bad_morph["parameters"] as Dictionary)["morphs"] = {"Mounth_Smile": 0.2, "NoMorphHere": 0.4}
+	_expect(app.SetAppearance(bad_morph), CharacterCommandResult.Status.BLOCKED, &"unknown_morph", "state with unknown morph rejected transactionally")
+	_check(JSON.stringify(app.get_state()) == JSON.stringify(before_bad), "unknown morph rejection preserves state")
+	# Legacy pre-versioned state migrates with CLAMPED; numeric version 0 too.
+	var legacy := app.get_state()
+	legacy.erase("schema_version")
+	legacy["id"] = "legacy_state"
+	var legacy_result := app.SetAppearance(legacy)
+	_expect(legacy_result, CharacterCommandResult.Status.CLAMPED, &"state_migrated", "missing schema_version migrates as clamped outcome")
+	_check(int(app.get_state().get("schema_version", -1)) == 1 and app.get_active_preset_id() == &"legacy_state", "migrated legacy state applied as v1")
+	var v0 := app.get_state()
+	v0["schema_version"] = 0
+	v0["id"] = "v0_state"
+	_expect(app.SetAppearance(v0), CharacterCommandResult.Status.CLAMPED, &"state_migrated", "schema version 0 migrates as clamped outcome")
+	_expect(app.LoadPreset(&"default"), CharacterCommandResult.Status.ACCEPTED, &"preset_loaded", "default preset reloads cleanly")
+	_check(app.get_equipped(&"accessory") == &"none" and app.get_accessory_meshes().is_empty(), "default preset clears accessory")
+	_check(app.get_color(&"hair").is_equal_approx(Color.WHITE) and app.get_material_override_count(&"hair") == 0, "default preset clears tint overrides")
+	_check(app.get_morphs().is_empty() and app.get_active_preset_id() == &"default", "default preset clears morphs and sets active id")
+
+	# Custom state saved to data-only JSON and loaded back.
+	var temp_save := "user://test_foundation_appearance.json"
+	var bad_json_path := "user://test_foundation_bad.json"
+	var bad_schema_path := "user://test_foundation_bad_schema.json"
+	for path_to_remove in [temp_save, bad_json_path, bad_schema_path]:
+		if FileAccess.file_exists(path_to_remove):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(path_to_remove))
+	_expect(app.Save(""), CharacterCommandResult.Status.BLOCKED, &"invalid_path", "Save rejects empty path")
+	_expect(app.Save("relative.json"), CharacterCommandResult.Status.BLOCKED, &"invalid_path", "Save rejects relative non-user path")
+	var custom_state := app.get_state()
+	(custom_state["parameters"] as Dictionary)["height"] = 1.10
+	(custom_state["parameters"] as Dictionary)["limb_length"] = 1.05
+	(custom_state["parameters"] as Dictionary)["body_width"] = 0.92
+	(custom_state["parameters"] as Dictionary)["head_size"] = 1.08
+	custom_state["parameters"]["morphs"] = {"Mounth_Smile": 0.4}
+	custom_state["colors"]["skin"] = [1.0, 0.9, 0.82, 1.0]
+	custom_state["equipment"]["accessory"] = "test_ribbon_azure"
+	_expect(app.SetAppearance(custom_state, &"custom_test"), CharacterCommandResult.Status.ACCEPTED, &"state_valid", "custom appearance state applied")
+	var saved := app.Save(temp_save)
+	_expect(saved, CharacterCommandResult.Status.ACCEPTED, &"saved", "custom appearance saved as JSON")
+	_check(FileAccess.file_exists(temp_save), "custom save file exists")
+	var saved_text := FileAccess.get_file_as_string(temp_save)
+	var parsed_save: Variant = JSON.parse_string(saved_text)
+	_check(parsed_save is Dictionary and int((parsed_save as Dictionary).get("schema_version", -1)) == 1, "saved JSON is schema v1 object")
+	_check(parsed_save is Dictionary and (parsed_save as Dictionary).get("equipment", {}).get("accessory", "") == "test_ribbon_azure", "saved JSON records accessory id")
+	_check(parsed_save is Dictionary and is_equal_approx(float((parsed_save as Dictionary).get("parameters", {}).get("height", 0.0)), 1.10), "saved JSON records body parameter values")
+	_check(not saved_text.contains("\"script\"") and not saved_text.contains("Object"), "saved JSON is data-only with no scripts/resources")
+	_expect(app.ResetAppearance(), CharacterCommandResult.Status.ACCEPTED, &"state_valid", "appearance reset before load")
+	_check(JSON.stringify(app.get_state()) != JSON.stringify(custom_state), "reset changed state before loading save")
+	var loaded := app.Load(temp_save)
+	_expect(loaded, CharacterCommandResult.Status.ACCEPTED, &"loaded", "custom save loads cleanly")
+	_check(app.get_active_preset_id() == &"custom_test" and String(app.get_state().get("id")) == "custom_test", "loaded save restores custom preset id")
+	_check(is_equal_approx(float(app.get_body_parameters()["height"]), 1.10) and app.get_equipped(&"accessory") == &"test_ribbon_azure", "loaded save restores parameters and accessory")
+	_check(app.get_color(&"skin").is_equal_approx(Color(1.0, 0.9, 0.82, 1.0)) and is_equal_approx(float(app.get_morphs().get("Mounth_Smile", 0.0)), 0.4), "loaded save restores colors and morphs")
+	_check(app.get_accessory_meshes().size() == 10, "loaded save rebuilds azure ribbon on both LODs")
+	_expect(app.SetColor(&"hair", Color(0.5, 0.5, 0.5, 1.0)), CharacterCommandResult.Status.ACCEPTED, &"color_set", "state mutated before failed loads")
+	var state_before_failures := app.get_state()
+	_expect(app.Load("user://does_not_exist_foundation.json"), CharacterCommandResult.Status.BLOCKED, &"save_not_found", "missing save rejected")
+	var bad_file := FileAccess.open(bad_json_path, FileAccess.WRITE)
+	bad_file.store_string("{ this is not valid json")
+	bad_file.close()
+	_expect(app.Load(bad_json_path), CharacterCommandResult.Status.BLOCKED, &"invalid_save", "malformed JSON save rejected")
+	var bad_schema_save := app.get_state()
+	bad_schema_save["schema_version"] = 1.5
+	var bad_schema_file := FileAccess.open(bad_schema_path, FileAccess.WRITE)
+	bad_schema_file.store_string(JSON.stringify(bad_schema_save))
+	bad_schema_file.close()
+	_expect(app.Load(bad_schema_path), CharacterCommandResult.Status.BLOCKED, &"invalid_save", "unsupported schema save rejected")
+	_check(JSON.stringify(app.get_state()) == JSON.stringify(state_before_failures), "rejected loads/saves leave current appearance untouched")
+	# Clamped load preserves clamped outcome and reason.
+	var clamped_state := app.get_state()
+	clamped_state["parameters"]["height"] = 99.0
+	clamped_state["parameters"]["morphs"] = {"Mounth_Smile": 5.0}
+	var clamped_file := FileAccess.open(temp_save, FileAccess.WRITE)
+	clamped_file.store_string(JSON.stringify(clamped_state))
+	clamped_file.close()
+	var clamped_load := app.Load(temp_save)
+	_expect(clamped_load, CharacterCommandResult.Status.CLAMPED, &"loaded_clamped", "load clamps out-of-range values with loaded_clamped")
+	_check(is_equal_approx(float(app.get_body_parameters()["height"]), 1.15) and is_equal_approx(float(app.get_morphs().get("Mounth_Smile", 0.0)), 1.0), "clamped load applies bounded values")
+	for path_to_remove in [temp_save, bad_json_path, bad_schema_path]:
+		if FileAccess.file_exists(path_to_remove):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(path_to_remove))
+	app.ResetAppearance()
+	await _guard_frames(2)
+	_section_done()
+
+
+func _test_performance() -> void:
+	_section("Performance tiers, LOD/shadow/scale/clip control, accessories visibility and telemetry")
+	await _reset_player(true)
+	rig.SetFootPlacementEnabled(false)
+	rig.ResetPose()
+	app.ResetAppearance()
+	perf.SetAccessoriesVisible(true)
+	_expect(perf.SetTier(PerformanceManager.QualityTier.MEDIUM), CharacterCommandResult.Status.ACCEPTED, &"tier_applied", "SetTier(MEDIUM) accepted")
+	app.Equip(&"accessory", &"test_ribbon_crimson")
+	await _wait_process(2)
+	await _guard_frames(2)
+
+	var visuals := rig.get_visuals()
+	var body_high := visuals.find_child("Body_Highpoly", true, false) as MeshInstance3D
+	var body_low := visuals.find_child("Body_Lowpoly", true, false) as MeshInstance3D
+	_check(body_high != null and body_low != null, "authored high/low body meshes exist for LOD checks")
+	var camera := cam.GetCamera()
+	var sun := world.get_sun()
+	var viewport := player.get_viewport()
+	_check(camera != null and sun != null and viewport != null, "camera, sun and viewport available for tier checks")
+
+	# Invalid tiers keep current tier.
+	var invalid_neg := perf.SetTier(-1)
+	_expect(invalid_neg, CharacterCommandResult.Status.BLOCKED, &"invalid_tier", "SetTier(-1) blocked")
+	var invalid_high := perf.SetTier(99)
+	_expect(invalid_high, CharacterCommandResult.Status.BLOCKED, &"invalid_tier", "SetTier(99) blocked")
+	_check(perf.get_tier() == PerformanceManager.QualityTier.MEDIUM and perf.get_tier_name() == &"medium", "invalid tier requests keep MEDIUM active")
+
+	# MEDIUM authored defaults.
+	_check(is_equal_approx(viewport.scaling_3d_scale, 1.0), "MEDIUM render scale is 1.0x")
+	_check(camera != null and is_equal_approx(camera.far, 150.0), "MEDIUM camera far clip 150 m")
+	_check(sun != null and sun.shadow_enabled and is_equal_approx(sun.directional_shadow_max_distance, 25.0), "MEDIUM sun shadows 25 m")
+	_check(rig.is_secondary_enabled() and not rig.is_foot_placement_enabled(), "MEDIUM secondary on, foot IK off")
+	_check(body_high != null and is_zero_approx(body_high.visibility_range_begin) and is_equal_approx(body_high.visibility_range_end, 5.0), "MEDIUM high-poly LOD ends at 5.0 m")
+	_check(body_low != null and is_equal_approx(body_low.visibility_range_begin, 4.5) and is_zero_approx(body_low.visibility_range_end), "MEDIUM low-poly LOD begins at 4.5 m")
+	var accessory_meshes := app.get_accessory_meshes()
+	_check(accessory_meshes.size() == 10, "accessory meshes exist for tier LOD checks")
+	for piece in accessory_meshes:
+		if piece.visibility_range_end > 0.0 and is_zero_approx(piece.visibility_range_begin):
+			_check_close(piece.visibility_range_end, 5.0, 0.001, "MEDIUM accessory high LOD ends at 5.0 m")
+		else:
+			_check_close(piece.visibility_range_begin, 4.5, 0.001, "MEDIUM accessory low LOD begins at 4.5 m")
+	var medium_desc := perf.get_tier_description()
+	_check(medium_desc.contains("5.0") and medium_desc.contains("4.5") and medium_desc.contains("25") and medium_desc.contains("150"), "MEDIUM description documents authored ranges/shadows/far clip")
+
+	# LOW battery-oriented tier.
+	var low_res := perf.SetTier(PerformanceManager.QualityTier.LOW)
+	_expect(low_res, CharacterCommandResult.Status.ACCEPTED, &"tier_applied", "SetTier(LOW) accepted")
+	_check(perf.get_tier() == PerformanceManager.QualityTier.LOW and perf.get_tier_name() == &"low", "LOW tier becomes active")
+	_check(is_equal_approx(viewport.scaling_3d_scale, 0.75), "LOW render scale is 0.75x")
+	_check(camera != null and is_equal_approx(camera.far, 80.0), "LOW camera far clip 80 m")
+	_check(sun != null and not sun.shadow_enabled, "LOW sun shadows disabled")
+	_check(not rig.is_secondary_enabled() and not rig.is_foot_placement_enabled(), "LOW disables secondary motion and foot IK")
+	_check(rig.GetDebugChains().is_empty(), "LOW clears procedural chains")
+	_check(body_high != null and is_equal_approx(body_high.visibility_range_end, 2.5), "LOW high-poly LOD ends at 2.5 m")
+	_check(body_low != null and is_equal_approx(body_low.visibility_range_begin, 2.2), "LOW low-poly LOD begins at 2.2 m")
+	for piece in app.get_accessory_meshes():
+		if piece.visibility_range_end > 0.0 and is_zero_approx(piece.visibility_range_begin):
+			_check_close(piece.visibility_range_end, 2.5, 0.001, "LOW accessory high LOD ends at 2.5 m")
+		else:
+			_check_close(piece.visibility_range_begin, 2.2, 0.001, "LOW accessory low LOD begins at 2.2 m")
+	var low_desc := perf.get_tier_description()
+	_check(low_desc.contains("0.75x") and low_desc.contains("2.5") and low_desc.contains("shadows off") and low_desc.contains("80"), "LOW description documents render scale/LOD/shadow/clip")
+	# Secondary nodes really deactivated in LOW.
+	var any_secondary_active := false
+	for node in rig.get_secondary_nodes():
+		if is_instance_valid(node) and "active" in node and bool(node.get("active")):
+			any_secondary_active = true
+	_check(not any_secondary_active, "LOW deactivates all secondary modifiers")
+
+	# HIGH desktop/quality tier.
+	var high_res := perf.SetTier(PerformanceManager.QualityTier.HIGH)
+	_expect(high_res, CharacterCommandResult.Status.ACCEPTED, &"tier_applied", "SetTier(HIGH) accepted")
+	_check(perf.get_tier() == PerformanceManager.QualityTier.HIGH and perf.get_tier_name() == &"high", "HIGH tier becomes active")
+	_check(is_equal_approx(viewport.scaling_3d_scale, 1.0), "HIGH render scale is 1.0x")
+	_check(camera != null and is_equal_approx(camera.far, 200.0), "HIGH camera far clip 200 m")
+	_check(sun != null and sun.shadow_enabled and is_equal_approx(sun.directional_shadow_max_distance, 45.0), "HIGH sun shadows 45 m")
+	_check(rig.is_secondary_enabled() and rig.is_foot_placement_enabled(), "HIGH enables secondary motion and foot IK")
+	_check(body_high != null and is_equal_approx(body_high.visibility_range_end, 7.5), "HIGH high-poly LOD ends at 7.5 m")
+	_check(body_low != null and is_equal_approx(body_low.visibility_range_begin, 7.0), "HIGH low-poly LOD begins at 7.0 m")
+	for piece in app.get_accessory_meshes():
+		if piece.visibility_range_end > 0.0 and is_zero_approx(piece.visibility_range_begin):
+			_check_close(piece.visibility_range_end, 7.5, 0.001, "HIGH accessory high LOD ends at 7.5 m")
+		else:
+			_check_close(piece.visibility_range_begin, 7.0, 0.001, "HIGH accessory low LOD begins at 7.0 m")
+	var high_desc := perf.get_tier_description()
+	_check(high_desc.contains("7.5") and high_desc.contains("7.0") and high_desc.contains("200") and high_desc.contains("foot IK on"), "HIGH description documents extended LOD/shadows/far clip")
+	# Auto foot placement may create foot chains while high tier runs on floor.
+	await _wait_physics(4)
+	if rig.is_foot_placement_enabled() and player.is_on_floor():
+		var auto_chains := rig.GetDebugChains()
+		_check(auto_chains.has(&"foot_left") or auto_chains.has(&"foot_right"), "HIGH automatic foot placement registers raycast chains on the floor")
+	# Return to MEDIUM and verify flags restore.
+	_expect(perf.SetTier(PerformanceManager.QualityTier.MEDIUM), CharacterCommandResult.Status.ACCEPTED, &"tier_applied", "SetTier(MEDIUM) restores authored tier")
+	_check(rig.is_secondary_enabled() and not rig.is_foot_placement_enabled() and is_equal_approx(viewport.scaling_3d_scale, 1.0), "MEDIUM restores secondary/foot/render scale")
+	_check(rig.GetDebugChains().is_empty(), "MEDIUM clears HIGH automatic foot chains")
+
+	# Accessories visibility independent from equipped ids and tier LOD.
+	_expect(perf.SetAccessoriesVisible(false), CharacterCommandResult.Status.ACCEPTED, &"accessories_visibility", "hide accessories accepted")
+	_check(not perf.are_accessories_visible(), "accessories visibility flag false")
+	for piece in app.get_accessory_meshes():
+		_check(not piece.visible and piece.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF, "hidden accessory mesh disables rendering/shadows")
+	_check(app.get_equipped(&"accessory") == &"test_ribbon_crimson" and app.get_accessory_meshes().size() == 10, "hiding accessories keeps them equipped")
+	var hidden_stats := perf.sample_now()
+	_check(hidden_stats.get("accessories_visible") == false and int(hidden_stats.get("accessory_mesh_count", -1)) == 10, "telemetry reports hidden equipped accessories")
+	_expect(perf.SetTier(PerformanceManager.QualityTier.LOW), CharacterCommandResult.Status.ACCEPTED, &"tier_applied", "change tier while accessories hidden")
+	for piece in app.get_accessory_meshes():
+		_check(not piece.visible, "accessory stays hidden across tier change")
+	_expect(perf.SetTier(PerformanceManager.QualityTier.MEDIUM), CharacterCommandResult.Status.ACCEPTED, &"tier_applied", "restore MEDIUM with accessories hidden")
+	# New accessory spawned while hidden must also be hidden.
+	_expect(app.Equip(&"accessory", &"test_ribbon_azure"), CharacterCommandResult.Status.ACCEPTED, &"equipped", "swap accessory while hidden")
+	await _wait_process(2)
+	var hidden_azure := app.get_accessory_meshes()
+	_check(hidden_azure.size() == 10, "hidden accessory swap still builds both LODs")
+	for piece in hidden_azure:
+		_check(not piece.visible and piece.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF, "newly spawned accessory inherits hidden visibility")
+		_check(piece.visibility_range_end > 0.0 or piece.visibility_range_begin > 0.0, "newly spawned accessory receives tier LOD ranges")
+	_expect(perf.SetAccessoriesVisible(true), CharacterCommandResult.Status.ACCEPTED, &"accessories_visibility", "show accessories accepted")
+	_check(perf.are_accessories_visible(), "accessories visibility flag true")
+	for piece in app.get_accessory_meshes():
+		_check(piece.visible and piece.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_ON, "shown accessory meshes are visible with shadows")
+
+	# Host telemetry dictionary is complete and honest (not device claims).
+	var stats := perf.sample_now()
+	for key in ["time_ms", "fps", "draw_calls", "primitives", "static_memory_mb", "tier", "tier_name", "secondary_enabled", "foot_placement_enabled", "accessories_visible", "accessory_mesh_count", "render_scale", "viewport_size", "video_adapter"]:
+		_check(stats.has(key), "telemetry exposes '%s'" % key)
+	_check(int(stats.get("time_ms", -1)) > 0 and is_finite(float(stats.get("fps", -1.0))) and float(stats.get("fps", -1.0)) >= 0.0, "telemetry timing/FPS values are finite host readings")
+	_check(int(stats.get("draw_calls", -1)) >= 0 and int(stats.get("primitives", -1)) >= 0, "telemetry draw call/primitive counters non-negative")
+	_check(float(stats.get("static_memory_mb", 0.0)) > 0.0, "telemetry static memory reading positive host value")
+	_check(String(stats.get("tier_name", "")).length() > 0 and int(stats.get("tier", -1)) == perf.get_tier(), "telemetry reports active tier")
+	_check(is_equal_approx(float(stats.get("render_scale", -1.0)), viewport.scaling_3d_scale), "telemetry render scale matches active tier")
+	_check(bool(stats.get("secondary_enabled", false)) == rig.is_secondary_enabled() and bool(stats.get("foot_placement_enabled", true)) == rig.is_foot_placement_enabled(), "telemetry motion feature flags match rig")
+	_check(bool(stats.get("accessories_visible", false)) and int(stats.get("accessory_mesh_count", -1)) == 10, "telemetry accessory visibility/count matches")
+	_check(stats.get("viewport_size", Vector2.ZERO) is Vector2 and (stats.get("viewport_size", Vector2.ZERO) as Vector2).x > 0.0, "telemetry viewport size is reported")
+	_check(stats.has("video_adapter") and stats.get("video_adapter") is String, "telemetry adapter string present (may be empty headless)")
+	var cached_stats := perf.GetStats()
+	_check(cached_stats.has("tier_name") and int(cached_stats.get("tier", -1)) == perf.get_tier(), "GetStats exposes last sampled telemetry")
+	# Clean up runtime state for UI tests.
+	app.ResetAppearance()
+	perf.SetAccessoriesVisible(true)
+	perf.SetTier(PerformanceManager.QualityTier.MEDIUM)
+	await _wait_process(2)
+	await _guard_frames(2)
+	_section_done()
+
+
+func _test_ui_and_debug() -> void:
+	_section("Playground UI tabs, panels, actions, debug overlay and touch isolation")
+	_track_user_save_once()
+	await _reset_player(true)
+	perf.SetAccessoriesVisible(true)
+	_expect(perf.SetTier(PerformanceManager.QualityTier.MEDIUM), CharacterCommandResult.Status.ACCEPTED, &"tier_applied", "UI test starts on MEDIUM tier")
+	playground.set_debug_overlay_enabled(false)
+	rig.ResetPose()
+	rig.ClearLookAt()
+	ui.call("_set_ui_visible", true)
+	perf.sample_now()
+	await _wait_process(2)
+	await _guard_frames(2)
+
+	var ui_root := ui.get_root()
+	var top_bar := _ui_find("TopBar") as Control
+	var panel := ui.get_panel()
+	var show_button := _ui_find("ButtonShowUI") as Button
+	_check(ui_root != null and top_bar != null and panel != null and show_button != null, "UI root, top bar, main panel and show button exist")
+	_check(ui_root != null and ui_root.get_global_rect().size.x >= 100.0 and ui_root.get_global_rect().size.y >= 100.0, "UI root fills a usable layout rect")
+	_check(panel != null and panel.get_global_rect().size.x >= 300.0 and panel.get_global_rect().size.y >= 150.0, "main panel has touch-friendly dimensions")
+	_check(top_bar != null and top_bar.get_global_rect().size.x > 600.0, "top bar spans available width")
+	_check(ui.get_active_tab() == &"movement", "UI starts on the Movement tab")
+	_check(ui.is_ui_visible(), "UI starts visible")
+
+	# Every tab button switches content and refreshes a populated status label.
+	var tab_status_labels := {
+		&"movement": "MovementStatus",
+		&"camera": "CameraStatus",
+		&"pose": "PoseStatus",
+		&"appearance": "AppearanceStatus",
+		&"performance": "PerformanceStats",
+		&"debug": "DebugStatus",
+	}
+	for tab in CharacterPlaygroundUI.TAB_IDS:
+		var tab_name := String(tab)
+		var tab_button := _ui_find("Tab_%s" % tab_name) as Button
+		if _check(tab_button != null, "tab button '%s' exists" % tab_name):
+			tab_button.emit_signal("pressed")
+			_check(ui.get_active_tab() == tab, "pressing tab '%s' activates it" % tab_name)
+			var content := _ui_find("TabContent_%s" % tab_name) as Control
+			_check(content != null and content.visible, "tab content '%s' is visible after selection" % tab_name)
+			var label_name: String = tab_status_labels.get(tab, "")
+			var status_label := _ui_find(label_name) as Label
+			_check(status_label != null and not status_label.text.is_empty(), "tab '%s' refreshes populated label '%s'" % [tab_name, label_name])
+
+	# Movement tab commands, banner, capability toggles and rejected feedback.
+	_press_ui("Tab_movement", "movement tab")
+	await _reset_player()
+	await _guard_frames(1)
+	_press_ui("Tab_movement", "refresh movement tab")
+	var movement_status := _ui_find("MovementStatus") as Label
+	_check(movement_status != null and movement_status.text.contains("State:") and movement_status.text.contains("caps:"), "Movement status label reports live state and capability flags")
+	for capability in ["can_move", "can_jump", "can_dash", "can_move_to", "can_follow"]:
+		var cap_check := _ui_find("Cap_%s" % capability) as CheckButton
+		_check(cap_check != null and cap_check.button_pressed, "capability checkbox '%s' exists and defaults on" % capability)
+	for movement_button in ["ButtonJump", "ButtonDash", "ButtonStop", "ButtonMoveToForward", "ButtonMoveToOrb", "ButtonFaceCamera", "ButtonFaceOpposite", "ButtonSafeReset"]:
+		_check(_ui_find(movement_button) is Button, "movement control '%s' exists" % movement_button)
+
+	_press_ui("ButtonSafeReset", "top bar safe reset")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"safe_reset", "top bar Safe reset reports safe_reset")
+	_check(ui.get_banner_text().begins_with("Last: accepted:safe_reset"), "result banner shows accepted safe_reset text")
+	await _wait_physics(8)
+	_press_ui("ButtonJump", "Jump")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"jumped", "Jump button invokes controller Jump")
+	_check(ui.get_banner_text().contains("accepted:jumped"), "banner updates from controller command signal")
+	await _wait_physics(2)
+	_check(not player.is_on_floor(), "Jump button lifts the character")
+	_press_ui("ButtonStop", "Stop")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"stopped", "Stop button stops movement")
+	_press_ui("ButtonSafeReset", "reset after jump")
+	await _wait_physics(8)
+	_check(player.global_position.distance_to(world.get_spawn_position()) < 0.3, "Safe reset returns to spawn after jump")
+
+	_press_ui("ButtonDash", "Dash")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"dash_started", "Dash button starts a dash")
+	_check(player.is_dashing() or player.get_dash_cooldown_remaining() > 0.0, "Dash button updates player dash state")
+	_press_ui("ButtonSafeReset", "reset after dash")
+	await _wait_physics(8)
+
+	_press_ui("ButtonFaceCamera", "Face cam fwd")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"facing_set", "Face camera button sets facing")
+	_press_ui("ButtonFaceOpposite", "Face opposite")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"facing_set", "Face opposite button sets facing")
+	_press_ui("ButtonMoveToForward", "MoveTo forward")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"moving_to", "MoveTo forward button starts local MoveTo")
+	_check(player.is_move_to_active(), "MoveTo forward activates controller MoveTo")
+	_press_ui("ButtonStop", "cancel MoveTo")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"stopped", "Stop cancels forward MoveTo")
+	_check(not player.is_move_to_active(), "MoveTo forward cancelled by Stop")
+	_press_ui("ButtonMoveToOrb", "MoveTo orb")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"moving_to", "MoveTo orb button starts bounded MoveTo")
+	_check(player.is_move_to_active(), "MoveTo orb active")
+	_press_ui("ButtonStop", "cancel orb MoveTo")
+	_check(not player.is_move_to_active(), "MoveTo orb cancelled by Stop")
+	_press_ui("ButtonSafeReset", "reset after MoveTo UI checks")
+	await _wait_physics(8)
+
+	_set_ui_check("Cap_can_dash", false, "disable dash capability")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"config_applied", "capability checkbox applies movement config")
+	_check(not player.movement_config.can_dash, "Cap_can_dash checkbox mutates movement config")
+	_press_ui("ButtonDash", "Dash while disabled")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.UNSUPPORTED, &"dash_disabled", "Dash button reports UNSUPPORTED while capability disabled")
+	_check(ui.get_banner_text().contains("unsupported:dash_disabled"), "banner preserves unsupported reason code")
+	_set_ui_check("Cap_can_dash", true, "re-enable dash capability")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"config_applied", "re-enabling dash applies config")
+	_press_ui("ButtonDash", "Dash re-enabled")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"dash_started", "Dash works again after capability re-enabled")
+	_press_ui("ButtonSafeReset", "reset after capability tests")
+	await _wait_physics(8)
+
+	# Camera tab controls.
+	_press_ui("Tab_camera", "camera tab")
+	cam.ResetCamera()
+	var base_yaw := cam.GetYawDegrees()
+	var base_pitch := cam.GetPitchDegrees()
+	var base_distance := cam.GetTargetDistance()
+	var camera_status := _ui_find("CameraStatus") as Label
+	_check(camera_status != null and camera_status.text.contains("Yaw") and camera_status.text.contains("pitch limits"), "Camera status label reports yaw/pitch/distance and limits")
+	_press_ui("ButtonCameraPreset_front", "front camera preset")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"camera_preset", "camera preset button applies preset")
+	_check_close(cam.GetYawDegrees(), 180.0, 0.01, "front preset sets camera yaw 180")
+	_press_ui("ButtonZoomIn", "Zoom in")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"distance_set", "Zoom in button sets closer target distance")
+	_check(cam.GetTargetDistance() < base_distance, "Zoom in reduces target distance")
+	_press_ui("ButtonZoomOut", "Zoom out")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"distance_set", "Zoom out button increases target distance")
+	_check_close(cam.GetTargetDistance(), base_distance, 0.001, "Zoom out returns to baseline target distance")
+	_set_ui_slider("CameraSliderYaw", 135.0, "yaw slider")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"yaw_set", "yaw slider updates camera yaw")
+	_check_close(cam.GetYawDegrees(), 135.0, 0.01, "yaw slider value applied to camera")
+	_set_ui_slider("CameraSliderPitch", 20.0, "pitch slider")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"pitch_set", "pitch slider updates camera pitch")
+	_check_close(cam.GetPitchDegrees(), 20.0, 0.01, "pitch slider value applied to camera")
+	_set_ui_slider("CameraSliderDistance", 2.5, "distance slider")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"distance_set", "distance slider updates camera distance")
+	_check_close(cam.GetTargetDistance(), 2.5, 0.001, "distance slider value applied to camera")
+	_press_ui("ButtonCameraReset", "Reset camera")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"camera_reset", "Reset camera button restores defaults")
+	_check_close(cam.GetYawDegrees(), base_yaw, 0.01, "camera reset restores baseline yaw")
+	_check_close(cam.GetPitchDegrees(), base_pitch, 0.01, "camera reset restores baseline pitch")
+	_check_close(cam.GetTargetDistance(), base_distance, 0.001, "camera reset restores baseline distance")
+
+	# Pose tab controls.
+	await _reset_player()
+	rig.ResetPose()
+	await _guard_frames(1)
+	_press_ui("Tab_pose", "pose tab")
+	var pose_status := _ui_find("PoseStatus") as Label
+	_check(pose_status != null and pose_status.text.contains("Joint 'Head'") and pose_status.text.contains("Final guards: 2"), "Pose status reports selected joint, IK, guards and clamps")
+	_check((_ui_find("JointOption") as OptionButton) != null, "joint selector exists")
+	for axis_slider in ["JointAxisX", "JointAxisY", "JointAxisZ"]:
+		_check(_ui_find(axis_slider) is HSlider, "joint axis slider '%s' exists" % axis_slider)
+	for pose_button in ["ButtonApplyJointPose", "ButtonClearJointPose", "ButtonQuickHead", "ButtonQuickKnee", "ButtonQuickElbow", "ButtonLookAtOrb", "ButtonAimHeadOrb", "ButtonAutoLook", "ButtonReachLeft", "ButtonReachRightFar", "ButtonReleaseArms", "ButtonFootTargetLeft", "ButtonReleaseFeet", "ButtonResetPose"]:
+		_check(_ui_find(pose_button) is Button, "pose/IK control '%s' exists" % pose_button)
+	_check(_ui_find("PoseSecondaryCheck") is CheckButton and _ui_find("PoseFootPlacementCheck") is CheckButton, "pose secondary and foot-placement checkboxes exist")
+
+	_press_ui("ButtonQuickHead", "Head 120 deg quick pose")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.CLAMPED, &"joint_limit", "Quick head pose clamps beyond limits")
+	_check(ui.get_banner_text().contains("clamped:joint_limit"), "banner reports clamped joint request")
+	var head_state := rig.GetJointState(&"Head")
+	_check(bool(head_state.get("within_limit", false)) and float(head_state.get("delta_degrees", 0.0)) > 5.0, "Head pose state reflects clamped delta within profile")
+	_press_ui("ButtonClearJointPose", "Clear joint")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"joint_pose_cleared", "Clear joint button clears manual pose")
+	_set_ui_slider("JointAxisX", 15.0, "joint X slider")
+	_set_ui_slider("JointAxisY", 5.0, "joint Y slider")
+	_set_ui_slider("JointAxisZ", 0.0, "joint Z slider")
+	_press_ui("ButtonApplyJointPose", "Apply pose")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"joint_pose_set", "Apply pose uses joint sliders")
+	var applied_head := rig.GetJointState(&"Head")
+	_check(float(applied_head.get("delta_degrees", 0.0)) > 5.0, "applied joint pose updates Head guard state")
+	_press_ui("ButtonClearJointPose", "Clear applied joint")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"joint_pose_cleared", "Clear joint clears applied sliders pose")
+
+	_press_ui("ButtonLookAtOrb", "Look at orb")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"look_at_set", "Look-at button targets orb")
+	_check(bool(rig.GetLookTargetPaths().get("manual", false)), "Look-at button enables manual look layer")
+	_press_ui("ButtonAimHeadOrb", "Aim head orb")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"look_at_set", "Aim head button targets head look-at")
+	_press_ui("ButtonAutoLook", "Auto look")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"look_at_cleared", "Auto look restores automatic targets")
+	_check(not bool(rig.GetLookTargetPaths().get("manual", true)), "Auto look disables manual look layer")
+
+	_press_ui("ButtonReachLeft", "Reach L side")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"reach_set", "Reach left button applies reachable arm IK target")
+	_check(rig.GetDebugChains().has(&"reach_left"), "Reach left chain registered")
+	_press_ui("ButtonReachRightFar", "Reach R far")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.CLAMPED, &"reach_limit", "Reach far button clamps beyond shell")
+	_check(rig.GetDebugChains().has(&"reach_right"), "Reach far chain registered clamped")
+	_press_ui("ButtonReleaseArms", "Release arms")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"reach_released", "Release arms button clears arm chains")
+	_check(not rig.GetDebugChains().has(&"reach_left") and not rig.GetDebugChains().has(&"reach_right"), "arm chains removed after release")
+
+	_press_ui("ButtonFootTargetLeft", "Lift foot L target")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"foot_target_set", "Foot target button applies reachable left foot IK")
+	_check(rig.GetDebugChains().has(&"foot_left"), "Foot left chain registered")
+	_press_ui("ButtonReleaseFeet", "Release feet")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"foot_target_released", "Release feet button clears foot chains")
+	_check(not rig.GetDebugChains().has(&"foot_left"), "foot chain removed after release")
+
+	_set_ui_check("PoseSecondaryCheck", false, "disable secondary")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"secondary_motion", "Pose secondary checkbox disables secondary motion")
+	_check(not rig.is_secondary_enabled(), "secondary motion disabled by pose checkbox")
+	_set_ui_check("PoseSecondaryCheck", true, "enable secondary")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"secondary_motion", "Pose secondary checkbox re-enables secondary motion")
+	_check(rig.is_secondary_enabled(), "secondary motion re-enabled")
+	_set_ui_check("PoseFootPlacementCheck", true, "enable foot placement")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"foot_placement", "Pose foot checkbox enables raycast placement")
+	_check(rig.is_foot_placement_enabled(), "foot placement enabled by pose checkbox")
+	_set_ui_check("PoseFootPlacementCheck", false, "disable foot placement")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"foot_placement", "Pose foot checkbox disables raycast placement")
+	_check(not rig.is_foot_placement_enabled() and rig.GetDebugChains().is_empty(), "foot placement disabled and chains cleared")
+	rig.ResetPose()
+	await _guard_frames(1)
+
+	# Appearance tab controls: presets, slots, validation, tints, body params, morphs, JSON save/load.
+	await _reset_player(true)
+	app.ResetAppearance()
+	await _guard_frames(1)
+	_press_ui("Tab_appearance", "appearance tab")
+	var appearance_status := _ui_find("AppearanceStatus") as Label
+	var asset_info := _ui_find("AppearanceAssetInfo") as Label
+	_check(appearance_status != null and appearance_status.text.contains("Preset:") and appearance_status.text.contains("state schema v1"), "Appearance status reports preset/params/tints/schema")
+	_check(asset_info != null and not asset_info.text.is_empty(), "Appearance asset info explains authored slots/accessory state")
+	_check(_ui_find("ButtonPreset_test_styled") is Button and _ui_find("ButtonPreset_default") is Button and _ui_find("ButtonAppearanceReset") is Button, "appearance preset/reset buttons exist")
+	for slot_name in app.get_slots():
+		var option := _ui_find("SlotOption_%s" % String(slot_name)) as OptionButton
+		_check(option != null and option.item_count >= 1, "equipment slot option '%s' populated" % String(slot_name))
+	var accessory_option := _ui_find("SlotOption_accessory") as OptionButton
+	_check(accessory_option != null and accessory_option.item_count == 3, "accessory option exposes none and two test ribbons")
+	for appearance_button in ["ButtonUnequipAccessory", "ButtonValidateAccessory", "ButtonResetTints", "ButtonSaveAppearance", "ButtonLoadAppearance"]:
+		_check(_ui_find(appearance_button) is Button, "appearance control '%s' exists" % appearance_button)
+	for row in CharacterPlaygroundUI.COLOR_ROWS:
+		_check(_ui_find("Color_%s" % String(row[0])) is ColorPickerButton, "color picker '%s' exists" % String(row[0]))
+	for row in CharacterPlaygroundUI.BODY_PARAMETER_ROWS:
+		_check(_ui_find("BodyParam_%s" % String(row[0])) is HSlider, "body slider '%s' exists" % String(row[0]))
+	_check(_ui_find("MorphOption") is OptionButton and _ui_find("MorphSlider") is HSlider, "morph selector and weight slider exist")
+
+	_press_ui("ButtonPreset_test_styled", "load styled preset")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"preset_loaded", "preset button loads test_styled")
+	_check(app.get_active_preset_id() == &"test_styled" and app.get_accessory_meshes().size() == 10, "styled preset updates appearance and accessory meshes")
+	_check(appearance_status.text.contains("Preset: test_styled"), "Appearance status reflects loaded preset")
+	_press_ui("ButtonAppearanceReset", "reset appearance")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"state_valid", "appearance reset returns to defaults")
+	_check(app.get_equipped(&"accessory") == &"none" and app.get_accessory_meshes().is_empty(), "appearance reset removes accessory")
+
+	_select_ui_option_metadata("SlotOption_accessory", &"test_ribbon_azure", "equip azure accessory")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"equipped", "accessory slot option equips azure ribbon")
+	_check(app.get_equipped(&"accessory") == &"test_ribbon_azure" and app.get_accessory_meshes().size() == 10, "azure accessory built on both LODs from UI")
+	_check(asset_info.text.contains("test_ribbon_azure") or asset_info.text.contains("Azure"), "Appearance asset info shows equipped accessory license/provenance")
+	_press_ui("ButtonValidateAccessory", "Validate accessory")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"asset_valid", "Validate accessory reports asset_valid")
+	_press_ui("ButtonUnequipAccessory", "Remove accessory")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"unequipped", "Remove accessory empties slot")
+	_check(app.get_accessory_meshes().is_empty(), "Remove accessory frees generated nodes")
+
+	var hair_picker := _ui_find("Color_hair") as ColorPickerButton
+	var test_hair := Color(0.70, 0.45, 0.90, 1.0)
+	if _check(hair_picker != null, "hair color picker available"):
+		hair_picker.color = test_hair
+		hair_picker.color_changed.emit(test_hair)
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"color_set", "color picker applies hair tint")
+	_check(app.get_color(&"hair").is_equal_approx(test_hair) and app.get_material_override_count(&"hair") > 0, "hair picker color applied via tint overrides")
+	_press_ui("ButtonResetTints", "Reset tints to white")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"color_set", "Reset tints applies white color result")
+	_check(app.get_color(&"hair").is_equal_approx(Color.WHITE) and app.get_material_override_count(&"hair") == 0, "Reset tints clears override materials")
+
+	_set_ui_slider("BodyParam_height", 1.10, "height body slider")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"parameter_set", "body slider updates height parameter")
+	_check(is_equal_approx(float(app.get_body_parameters()["height"]), 1.10), "height slider value stored")
+	_set_ui_slider("BodyParam_height", 1.0, "restore height body slider")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"parameter_set", "height slider restores default")
+	_check(is_equal_approx(float(app.get_body_parameters()["height"]), 1.0), "height parameter restored to 1.0")
+
+	_set_ui_slider("MorphSlider", 0.5, "morph weight slider")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"morph_set", "morph slider sets manual facial morph")
+	_check(is_equal_approx(float(app.get_morphs().get("Mounth_Smile", 0.0)), 0.5), "morph slider weight stored for selected morph")
+	_check(appearance_status.text.contains("active morphs 1 / 34"), "Appearance status reports active/total morphs")
+	_set_ui_slider("MorphSlider", 0.0, "clear morph weight")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"morph_set", "morph slider zero clears manual morph")
+	_check(app.get_morphs().is_empty(), "zero morph weight removed from active morphs")
+
+	# Save/load through UI using the default save path, with backup/restore around the test.
+	_restore_default_save()
+	_select_ui_option_metadata("SlotOption_accessory", &"test_ribbon_azure", "save-state accessory")
+	_set_ui_slider("BodyParam_height", 1.10, "save-state height")
+	if hair_picker != null:
+		hair_picker.color = test_hair
+		hair_picker.color_changed.emit(test_hair)
+	_press_ui("ButtonSaveAppearance", "Save JSON")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"saved", "Save JSON writes data-only appearance save")
+	var default_save_exists := FileAccess.file_exists(AppearanceManager.DEFAULT_SAVE_PATH)
+	_check(default_save_exists, "UI Save JSON creates default save file")
+	if default_save_exists:
+		var saved_text := FileAccess.get_file_as_string(AppearanceManager.DEFAULT_SAVE_PATH)
+		var parsed: Variant = JSON.parse_string(saved_text)
+		_check(parsed is Dictionary and (parsed as Dictionary).get("equipment", {}).get("accessory", "") == "test_ribbon_azure", "UI save file records equipped accessory")
+		_check(parsed is Dictionary and is_equal_approx(float((parsed as Dictionary).get("parameters", {}).get("height", 0.0)), 1.10), "UI save file records body height")
+	_press_ui("ButtonAppearanceReset", "reset before UI load")
+	_check(app.get_equipped(&"accessory") == &"none" and is_equal_approx(float(app.get_body_parameters()["height"]), 1.0), "appearance reset before UI load")
+	_press_ui("ButtonLoadAppearance", "Load JSON")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"loaded", "Load JSON restores saved appearance")
+	_check(app.get_equipped(&"accessory") == &"test_ribbon_azure" and app.get_accessory_meshes().size() == 10, "UI load restores accessory and rebuilds meshes")
+	_check(is_equal_approx(float(app.get_body_parameters()["height"]), 1.10), "UI load restores height")
+	_check(app.get_color(&"hair").is_equal_approx(test_hair) and app.get_material_override_count(&"hair") > 0, "UI load restores hair tint")
+	_restore_default_save()
+	app.ResetAppearance()
+	await _guard_frames(1)
+
+	# Performance tab controls.
+	perf.SetTier(PerformanceManager.QualityTier.MEDIUM)
+	perf.SetAccessoriesVisible(true)
+	app.Equip(&"accessory", &"test_ribbon_crimson")
+	await _wait_process(2)
+	perf.sample_now()
+	_press_ui("Tab_performance", "performance tab")
+	var perf_desc := _ui_find("PerformanceDesc") as Label
+	var perf_stats := _ui_find("PerformanceStats") as Label
+	_check(perf_desc != null and perf_desc.text.contains("Current tier: Medium") and perf_desc.text.contains("1.0x") and perf_desc.text.contains("5.0 m"), "Performance tab describes active tier and all tier behaviors")
+	_check(perf_stats != null and perf_stats.text.contains("Tier:") and perf_stats.text.contains("FPS (host)"), "Performance stats label renders host telemetry")
+	for perf_button in ["ButtonTierLow", "ButtonTierMedium", "ButtonTierHigh", "ButtonSampleStats"]:
+		_check(_ui_find(perf_button) is Button, "performance control '%s' exists" % perf_button)
+	_check(_ui_find("PerfShowAccessoriesCheck") is CheckButton and _ui_find("PerfSecondaryCheck") is CheckButton and _ui_find("PerfFootCheck") is CheckButton, "performance checkboxes exist")
+
+	_press_ui("ButtonTierLow", "Low tier")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"tier_applied", "Low tier button applies LOW tier")
+	_check(perf.get_tier() == PerformanceManager.QualityTier.LOW, "LOW tier active from UI")
+	_check((_ui_find("PerfSecondaryCheck") as CheckButton).button_pressed == false and (_ui_find("PerfFootCheck") as CheckButton).button_pressed == false, "tier button refreshes motion checkboxes for LOW")
+	_press_ui("ButtonTierHigh", "High tier")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"tier_applied", "High tier button applies HIGH tier")
+	_check(perf.get_tier() == PerformanceManager.QualityTier.HIGH, "HIGH tier active from UI")
+	_check((_ui_find("PerfSecondaryCheck") as CheckButton).button_pressed == true and (_ui_find("PerfFootCheck") as CheckButton).button_pressed == true, "tier button refreshes motion checkboxes for HIGH")
+	_press_ui("ButtonTierMedium", "Medium tier")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"tier_applied", "Medium tier button applies MEDIUM tier")
+	_check(perf.get_tier() == PerformanceManager.QualityTier.MEDIUM, "MEDIUM tier active from UI")
+	_press_ui("ButtonSampleStats", "Sample now")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"stats_sampled", "Sample now refreshes host telemetry")
+	_check(perf_stats.text.contains("Tier: medium") and perf_stats.text.contains("Accessories visible: true (10 meshes)"), "sampled stats label reflects MEDIUM tier and accessory meshes")
+
+	_set_ui_check("PerfShowAccessoriesCheck", false, "hide accessories")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"accessories_visibility", "Show accessories checkbox hides accessories")
+	_check(not perf.are_accessories_visible(), "performance visibility flag false from UI")
+	for piece in app.get_accessory_meshes():
+		_check(not piece.visible and piece.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF, "UI-hidden accessory pieces disable rendering/shadows")
+	_set_ui_check("PerfShowAccessoriesCheck", true, "show accessories")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"accessories_visibility", "Show accessories checkbox shows accessories")
+	_check(perf.are_accessories_visible(), "performance visibility flag true from UI")
+	for piece in app.get_accessory_meshes():
+		_check(piece.visible, "UI-shown accessory pieces are visible")
+	_set_ui_check("PerfSecondaryCheck", false, "disable secondary from performance tab")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"secondary_motion", "Performance secondary checkbox disables secondary motion")
+	_check(not rig.is_secondary_enabled(), "secondary motion disabled from performance tab")
+	_set_ui_check("PerfSecondaryCheck", true, "enable secondary from performance tab")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"secondary_motion", "Performance secondary checkbox re-enables secondary motion")
+	_check(rig.is_secondary_enabled(), "secondary motion re-enabled from performance tab")
+	_set_ui_check("PerfFootCheck", true, "enable foot IK from performance tab")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"foot_placement", "Performance foot checkbox enables foot IK")
+	_check(rig.is_foot_placement_enabled(), "foot IK enabled from performance tab")
+	_set_ui_check("PerfFootCheck", false, "disable foot IK from performance tab")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"foot_placement", "Performance foot checkbox disables foot IK")
+	_check(not rig.is_foot_placement_enabled() and rig.GetDebugChains().is_empty(), "foot IK disabled from performance tab clears chains")
+	app.ResetAppearance()
+	perf.SetAccessoriesVisible(true)
+	perf.SetTier(PerformanceManager.QualityTier.MEDIUM)
+	await _wait_process(2)
+	await _guard_frames(1)
+
+	# Debug tab: overlay snapshot, rejected command log, resets.
+	playground.set_debug_overlay_enabled(false)
+	await _reset_player()
+	rig.ResetPose()
+	rig.ClearLookAt()
+	await _guard_frames(1)
+	_press_ui("Tab_debug", "debug tab")
+	var debug_status := _ui_find("DebugStatus") as Label
+	var debug_rejected := _ui_find("DebugRejected") as Label
+	_check(debug_status != null and debug_status.text.contains("State:") and debug_status.text.contains("Rig: guards 2"), "Debug status reports state, rig guards and fallbacks")
+	_check(debug_status.text.contains("Climb: unsupported"), "Debug status explicitly documents unsupported Climb")
+	_check(debug_rejected != null and not debug_rejected.text.is_empty(), "Debug rejected log label is populated")
+	for debug_button in ["ButtonResetPose", "ButtonResetCamera", "ButtonDebugSafeReset"]:
+		_check(_ui_find(debug_button) is Button, "debug control '%s' exists" % debug_button)
+	_check(_ui_find("DebugOverlayCheck") is CheckButton, "debug overlay checkbox exists")
+	_check(not overlay.is_debug_enabled(), "debug overlay starts disabled in UI test")
+	var off_snapshot := overlay.get_overlay_snapshot()
+	_check(off_snapshot.get("enabled") == false and int(off_snapshot.get("skeleton_points", -1)) == 0 and int(off_snapshot.get("chain_lines", -1)) == 0, "disabled overlay snapshot reports no drawing")
+
+	var rejected_result := player.Move(Vector3.ZERO)
+	_expect(rejected_result, CharacterCommandResult.Status.BLOCKED, &"invalid_direction", "UI rejected-command setup command returns blocked")
+	_check(ui.get_banner_text().contains("blocked:invalid_direction"), "command signal updates banner with rejected reason")
+	_press_ui("Tab_debug", "refresh debug tab")
+	_check(debug_rejected.text.contains("blocked:invalid_direction"), "Debug rejected label records blocked command with stable reason code")
+
+	_set_ui_check("DebugOverlayCheck", true, "toggle overlay on")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"debug_overlay", "Debug overlay checkbox enables overlay")
+	_check(overlay.is_debug_enabled() and playground.is_debug_overlay_enabled(), "overlay enabled on overlay and playground")
+	_check((_ui_find("DebugOverlayCheck") as CheckButton).button_pressed, "overlay checkbox remains checked")
+	var skeleton := rig.get_primary_skeleton()
+	_check(skeleton != null, "primary skeleton available for overlay targets")
+	var reach_setup_ok := false
+	var foot_setup_ok := false
+	if skeleton != null:
+		var shoulder_i := skeleton.find_bone("Upper_Arm.L")
+		var shoulder_world := skeleton.global_transform * skeleton.get_bone_global_pose(shoulder_i).origin
+		var reach_setup := rig.Reach(&"left", shoulder_world + rig.global_transform.basis * Vector3(0.12, -0.04, 0.18))
+		reach_setup_ok = reach_setup.is_ok()
+		var foot_i := skeleton.find_bone("Foot.L")
+		var foot_world := skeleton.global_transform * skeleton.get_bone_global_pose(foot_i).origin
+		var foot_setup := rig.SetFootTarget(&"left", foot_world + Vector3.UP * 0.15, 1.0)
+		foot_setup_ok = foot_setup.is_ok()
+	_check(reach_setup_ok and foot_setup_ok, "overlay test IK targets accepted for projection")
+	_check(rig.GetDebugChains().has(&"reach_left") and rig.GetDebugChains().has(&"foot_left"), "overlay test chains active before snapshot")
+	overlay.queue_redraw()
+	await _wait_process(2)
+	var on_snapshot := overlay.get_overlay_snapshot()
+	_check(on_snapshot.get("enabled") == true and on_snapshot.get("camera_found") == true, "enabled overlay snapshot finds active camera")
+	_check(int(on_snapshot.get("guards", -1)) == 2, "overlay snapshot reports two pose guards")
+	_check(int(on_snapshot.get("skeleton_points", 0)) > 0, "overlay projects skeleton bone points in front of camera")
+	_check(int(on_snapshot.get("chain_lines", 0)) >= 2, "overlay snapshot includes arm and foot chain targets")
+	var last_draw: Dictionary = on_snapshot.get("last_draw", {})
+	_check(bool(last_draw.get("drawn", false)), "overlay _draw executed while enabled")
+	_check(int(last_draw.get("skeleton_points", 0)) > 0 and int(last_draw.get("skeleton_lines", 0)) > 0, "overlay drew skeleton points and connecting lines")
+	_check(int(last_draw.get("chain_lines", 0)) >= 2, "overlay drew active IK chain markers")
+	_check(int(last_draw.get("capsule_lines", 0)) > 0, "overlay drew capsule wireframe lines")
+
+	_press_ui("ButtonResetPose", "Reset pose in debug tab")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"pose_reset", "Debug Reset pose clears procedural overrides")
+	_check(rig.GetDebugChains().is_empty(), "Debug Reset pose clears reach/foot chains")
+	cam.SetYawDegrees(120.0)
+	_press_ui("ButtonResetCamera", "Reset camera in debug tab")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"camera_reset", "Debug Reset camera restores default camera")
+	_check_close(cam.GetYawDegrees(), 0.0, 0.01, "Debug Reset camera restores default yaw")
+	_press_ui("ButtonDebugSafeReset", "Safe reset in debug tab")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"safe_reset", "Debug Safe reset reports safe_reset")
+	await _wait_physics(6)
+	_check(player.global_position.distance_to(world.get_spawn_position()) < 0.3, "Debug Safe reset returns character to spawn")
+	_press_ui("Tab_debug", "refresh debug tab after resets")
+	_check(debug_rejected.text.contains("blocked:invalid_direction"), "Debug rejected history persists across safe reset")
+	_set_ui_check("DebugOverlayCheck", false, "toggle overlay off")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"debug_overlay", "Debug overlay checkbox disables overlay")
+	_check(not overlay.is_debug_enabled(), "overlay disabled again")
+	var disabled_again := overlay.get_overlay_snapshot()
+	_check(disabled_again.get("enabled") == false and int(disabled_again.get("chain_lines", -1)) == 0, "overlay snapshot clears after disable")
+
+	# Hide UI / show UI and touch blocker behavior.
+	ui.call("_set_ui_visible", true)
+	await _reset_player()
+	cam.ResetCamera()
+	await _wait_process(2)
+	var panel_rect := ui.get_panel().get_global_rect()
+	var top_rect := top_bar.get_global_rect()
+	var show_rect := show_button.get_global_rect()
+	_check(ui.is_screen_point_blocked(panel_rect.get_center()), "visible panel blocks touches in its center")
+	_check(ui.is_screen_point_blocked(top_rect.get_center()), "visible top bar blocks touches in its center")
+	_press_ui("ButtonHideUI", "Hide UI")
+	_check(not ui.is_ui_visible() and not top_bar.visible and not panel.visible and show_button.visible, "Hide UI hides top bar/panel and shows Show UI button")
+	_check(ui.is_screen_point_blocked(show_button.get_global_rect().get_center()), "hidden-UI Show UI button reports blocked touch region")
+	_check(not ui.is_screen_point_blocked(panel_rect.get_center()), "hidden panel area no longer blocks touches")
+	_check(not ui.is_screen_point_blocked(top_rect.get_center()), "hidden top bar area no longer blocks touches")
+	var yaw_before_hidden_drag := cam.GetYawDegrees()
+	var panel_center := panel_rect.get_center()
+	_push_touch(panel_center, 9, true)
+	await _wait_physics(1)
+	_check(touch.get_camera_touch_indices().has(9), "touch on former panel area starts camera drag when UI hidden")
+	_push_drag(panel_center + Vector2(40, 0), 9, Vector2(40, 0))
+	await _wait_physics(1)
+	_check_close(cam.GetYawDegrees(), yaw_before_hidden_drag + 40.0 * touch.touch_yaw_sensitivity, 0.15, "hidden-UI panel-area drag orbits camera")
+	_push_touch(panel_center + Vector2(40, 0), 9, false)
+	await _wait_physics(1)
+	_check(touch.get_camera_touch_indices().is_empty(), "hidden-UI panel-area drag releases cleanly")
+	_press_ui("ButtonShowUI", "Show UI")
+	_check(ui.is_ui_visible() and top_bar.visible and panel.visible and not show_button.visible, "Show UI restores top bar and panel")
+	_check(ui.is_screen_point_blocked(panel_rect.get_center()) and ui.is_screen_point_blocked(top_rect.get_center()), "restored UI blocks panel/top bar touches again")
+	_check(ui.is_screen_point_blocked(show_rect.get_center()), "restored top bar covers the former Show UI button region")
+
+	_restore_default_save()
+	app.ResetAppearance()
+	await _guard_frames(1)
+	_section_done()
+
+
+func _test_cleanup_checks() -> void:
+	_section("Cleanup, authored asset preservation and default state restoration")
+	_restore_default_save()
+	if _user_save_tracked:
+		if _user_save_had_backup:
+			_check(FileAccess.file_exists(AppearanceManager.DEFAULT_SAVE_PATH) and FileAccess.get_file_as_string(AppearanceManager.DEFAULT_SAVE_PATH) == _user_save_backup, "pre-existing default appearance save restored exactly")
+		else:
+			_check(not FileAccess.file_exists(AppearanceManager.DEFAULT_SAVE_PATH), "test-created default appearance save removed")
+	for temp_path in ["user://test_foundation_appearance.json", "user://test_foundation_bad.json", "user://test_foundation_bad_schema.json"]:
+		_check(not FileAccess.file_exists(temp_path), "temporary save removed: %s" % temp_path)
+
+	app.ResetAppearance()
+	rig.SetFootPlacementEnabled(false)
+	rig.SetSecondaryEnabled(true)
+	rig.ResetPose()
+	rig.ClearLookAt()
+	perf.SetAccessoriesVisible(true)
+	perf.SetTier(PerformanceManager.QualityTier.MEDIUM)
+	playground.set_debug_overlay_enabled(false)
+	ui.call("_set_ui_visible", true)
+	touch.set_enabled(true)
+	await _reset_player()
+	await _guard_frames(2)
+
+	_check(app.get_active_preset_id() == &"default" and String(app.get_state().get("id")) == "default", "appearance restored to default preset")
+	_check(app.get_equipped(&"accessory") == &"none" and app.get_accessory_meshes().is_empty(), "accessory slot empty and generated accessory nodes cleared")
+	_check(app.get_material_override_count(&"skin") == 0 and app.get_material_override_count(&"eyes") == 0 and app.get_material_override_count(&"hair") == 0, "all tint override material counts cleared")
+	var reset_params := app.get_body_parameters()
+	var params_default := true
+	for pname in ["height", "limb_length", "body_width", "head_size"]:
+		if not is_equal_approx(float(reset_params.get(pname, 0.0)), 1.0):
+			params_default = false
+	_check(params_default and app.get_morphs().is_empty() and is_equal_approx(app.get_last_leg_extension(), 0.0), "body parameters, morphs and leg offset restored to defaults")
+	_check(rig.get_guards().size() == 2 and rig.GetDebugChains().is_empty() and rig.GetTotalClampCount() == 0, "pose chains cleared, guards restored, clamp counters reset")
+	_check(rig.is_secondary_enabled() and not rig.is_foot_placement_enabled(), "secondary motion on and foot placement off after cleanup")
+	_check(perf.get_tier() == PerformanceManager.QualityTier.MEDIUM and perf.are_accessories_visible(), "performance tier and visibility defaults restored")
+	_check(not overlay.is_debug_enabled() and not playground.is_debug_overlay_enabled(), "debug overlay disabled after cleanup")
+	_check(ui.is_ui_visible(), "UI visible after cleanup")
+	_check(touch.enabled and not touch.is_joystick_active() and touch.get_camera_touch_indices().is_empty() and touch.get_button_touch_indices().is_empty(), "touch controls enabled and idle after cleanup")
+
+	var cfg := player.movement_config
+	_check(cfg != null and cfg.can_move and cfg.can_jump and cfg.can_dash and cfg.can_move_to and cfg.can_follow, "movement capability flags restored to defaults")
+	_check(cfg != null and is_equal_approx(cfg.walk_speed, default_config.walk_speed) and is_equal_approx(cfg.run_speed, default_config.run_speed) and is_equal_approx(cfg.jump_height, default_config.jump_height) and is_equal_approx(cfg.dash_speed, default_config.dash_speed), "movement configuration restored to default instance")
+	_check(player.global_position.is_finite() and player.global_position.distance_to(world.get_spawn_position()) < 0.35, "player respawned at finite default spawn")
+	_check(player.is_on_floor() and player.get_horizontal_speed() < 0.1, "player settled idle on floor after cleanup")
+	_check_close(cam.GetYawDegrees(), 0.0, 0.01, "camera reset to default yaw after cleanup")
+	_check_close(cam.GetPitchDegrees(), 12.0, 0.01, "camera reset to default pitch after cleanup")
+	_check_close(cam.GetTargetDistance(), 3.6, 0.01, "camera reset to default distance after cleanup")
+
+	var visuals := rig.get_visuals()
+	_check(visuals != null and visuals.scene_file_path == "res://scenes/rosalie_blackwood.tscn", "authored Rosalie scene still instanced intact")
+	for skeleton_instance in rig.get_skeletons():
+		_check(skeleton_instance.get_bone_count() == 141, "authored skeleton bone count preserved after cleanup")
+	var hair_mesh := rig.get_primary_skeleton().get_node_or_null("Hair_Highpoly") as MeshInstance3D
+	if _check(hair_mesh != null, "authored Hair_Highpoly node still present"):
+		var hair_material := hair_mesh.get_active_material(0)
+		_check(hair_material != null and hair_material.resource_path == "res://assets/Rosalie_Blackwood/materials/Hair_Material.tres", "authored hair material resource untouched by tints")
+	var leftover_attachment := rig.get_primary_skeleton().find_child("AccessoryAttachment", true, false)
+	if leftover_attachment == null:
+		leftover_attachment = rig.get_secondary_skeleton().find_child("AccessoryAttachment", true, false) if rig.get_secondary_skeleton() != null else null
+	_check(leftover_attachment == null, "no leftover generated accessory attachments on either skeleton")
+	for action in [&"jump", &"dash", &"run", &"camera_reset", &"camera_preset_next", &"toggle_debug"]:
+		_check(InputMap.has_action(action), "runtime InputMap action '%s' still available after cleanup" % String(action))
+	_section_done()

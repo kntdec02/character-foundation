@@ -40,6 +40,8 @@ var _shape_indices: Dictionary = {}   # shape_name -> { mesh, index }
 var _expr_target: Dictionary = {}
 # Blink layer.
 var _blink_target: Dictionary = {}
+# Optional manual appearance layer (non-destructive, max-blended like blink).
+var _manual_target: Dictionary = {}
 
 # Final blended values applied to the meshes.
 var _current: Dictionary = {}
@@ -83,6 +85,7 @@ func _ready() -> void:
 			_current[shape_name] = 0.0
 			_expr_target[shape_name] = 0.0
 			_blink_target[shape_name] = 0.0
+			_manual_target[shape_name] = 0.0
 
 	_schedule_next_idle()
 	_schedule_next_blink()
@@ -199,10 +202,11 @@ func _set_blink_target(weight: float) -> void:
 func _apply_blended(delta: float) -> void:
 	var speed := clampf(fade_speed * delta, 0.0, 1.0)
 	for shape_name in _current.keys():
-		# Final value = expression + blink (blink dominates for the eyes).
+		# Final value = max(expression, blink, manual appearance layer).
 		var expr: float = _expr_target.get(shape_name, 0.0)
 		var blink: float = _blink_target.get(shape_name, 0.0)
-		var target: float = clampf(maxf(expr, blink), 0.0, 1.0)
+		var manual: float = _manual_target.get(shape_name, 0.0)
+		var target: float = clampf(maxf(maxf(expr, blink), manual), 0.0, 1.0)
 
 		var cur: float = _current[shape_name]
 		if not is_equal_approx(cur, target):
@@ -220,3 +224,33 @@ func _apply_shape(shape_name: StringName, value: float) -> void:
 	var mesh_instance: MeshInstance3D = info["mesh"]
 	var index: int = info["index"]
 	mesh_instance.set_blend_shape_value(index, value)
+
+
+# --- Manual appearance morph layer (character foundation addition) ---
+
+func has_morph_shape(shape_name: StringName) -> bool:
+	return _manual_target.has(shape_name) and shape_name != &"Basis"
+
+
+func get_morph_shapes() -> PackedStringArray:
+	var names := PackedStringArray()
+	for shape_name in _shape_indices.keys():
+		if String(shape_name) != "Basis":
+			names.append(String(shape_name))
+	names.sort()
+	return names
+
+
+func set_manual_shape(shape_name: StringName, weight: float) -> bool:
+	## Sets a non-destructive manual morph target clamped to [0, 1]. Automatic
+	## expressions and blinking still layer on top via max(). Returns false for
+	## unknown shapes and the reserved Basis shape.
+	if not has_morph_shape(shape_name) or not is_finite(weight):
+		return false
+	_manual_target[shape_name] = clampf(weight, 0.0, 1.0)
+	return true
+
+
+func clear_manual_shapes() -> void:
+	for shape_name in _manual_target.keys():
+		_manual_target[shape_name] = 0.0

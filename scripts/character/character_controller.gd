@@ -1,0 +1,755 @@
+class_name CharacterController
+extends CharacterBody3D
+
+## Authoritative third-person character controller.
+## Public gameplay methods live here: Move, MoveTo, Stop, Face, Jump, Dash,
+## optional Follow/Climb. Every request returns CharacterCommandResult.
+## Physics coordinates are only moved by move_and_slide() (plus explicit
+## TeleportTo for safe resets); cameras, animation, appearance and UI never
+## write the body transform.
+
+signal command_processed(result: CharacterCommandResult)
+signal command_rejected(result: CharacterCommandResult)
+signal state_changed(state: StringName)
+signal jumped
+signal landed(impact_speed: float)
+signal dash_started(direction: Vector3)
+signal move_to_finished(result: CharacterCommandResult)
+signal follow_target_changed(target: Node3D)
+
+const STATE_IDLE: StringName = &"idle"
+const STATE_MOVING: StringName = &"moving"
+const STATE_AIRBORNE: StringName = &"airborne"
+const STATE_DASHING: StringName = &"dashing"
+
+@export var movement_config: CharacterMovementConfig
+@export var model_pivot_path: NodePath = ^"ModelPivot"
+@export var collision_shape_path: NodePath = ^"CollisionShape3D"
+@export var camera_rig_path: NodePath = ^"CameraRig"
+@export var locomotion_path: NodePath = ^"Locomotion"
+@export var auto_look_targets: bool = true
+@export var max_result_history: int = 32
+
+var _model_pivot: CharacterRig
+var _collision: CollisionShape3D
+var _camera_rig: OrbitCameraRig
+var _locomotion: LocomotionAnimator
+
+var _input_direction: Vector3 = Vector3.ZERO
+var _move_throttle: float = 0.0
+var _move_speed: float = 0.0
+var _move_active: bool = false
+
+var _dash_timer: float = 0.0
+var _dash_cooldown_timer: float = 0.0
+var _dash_direction: Vector3 = Vector3.ZERO
+var _coyote_timer: float = 0.0
+var _was_on_floor: bool = false
+var _airborne_from_jump: bool = false
+var _target_yaw: float = 0.0
+var _current_state: StringName = STATE_IDLE
+
+var _move_to_active: bool = false
+var _move_to_target: Vector3 = Vector3.ZERO
+var _move_to_elapsed: float = 0.0
+var _follow_target: Node3D = null
+var _follow_stop_distance: float = 1.4
+
+var _recent_results: Array[Dictionary] = []
+var _rejected_results: Array[Dictionary] = []
+var _last_result: CharacterCommandResult
+var _last_move_to_result: CharacterCommandResult
+
+var _base_capsule_height: float = 1.72
+var _base_capsule_radius: float = 0.3
+var _character_height: float = 1.72
+var _ready_done: bool = false
+
+
+func _ready() -> void:
+	_bind_and_configure()
+
+
+func _bind_and_configure() -> void:
+	if _ready_done:
+		return
+	_ready_done = true
+	if movement_config == null:
+		movement_config = CharacterMovementConfig.new()
+	movement_config = movement_config.sanitized_copy()
+	_model_pivot = get_node_or_null(model_pivot_path) as CharacterRig
+	_collision = get_node_or_null(collision_shape_path) as CollisionShape3D
+	_camera_rig = get_node_or_null(camera_rig_path) as OrbitCameraRig
+	_locomotion = get_node_or_null(locomotion_path) as LocomotionAnimator
+	if _collision != null and _collision.shape is CapsuleShape3D:
+		# Per-character shape instance so body-scale changes never leak between players.
+		_collision.shape = _collision.shape.duplicate()
+		var capsule := _collision.shape as CapsuleShape3D
+		_base_capsule_height = capsule.height
+		_base_capsule_radius = capsule.radius
+	_character_height = _base_capsule_height
+	_apply_config_properties()
+	_target_yaw = _model_pivot.rotation.y if _model_pivot != null else rotation.y
+	if _model_pivot != null:
+		_model_pivot.set_ground_collision_mask(movement_config.world_collision_mask)
+		_model_pivot.auto_look_targets = auto_look_targets
+	if _locomotion != null and _model_pivot != null:
+		var setup_result := _locomotion.setup(_model_pivot)
+		if not setup_result.is_ok():
+			_emit_result(setup_result)
+	_was_on_floor = is_on_floor()
+	_current_state = STATE_IDLE
+
+
+func _apply_config_properties() -> void:
+	floor_max_angle = deg_to_rad(movement_config.max_slope_degrees)
+	floor_snap_length = movement_config.floor_snap_length
+	up_direction = Vector3.UP
+	motion_mode = CharacterBody3D.MOTION_MODE_GROUNDED
+	if _model_pivot != null:
+		_model_pivot.set_ground_collision_mask(movement_config.world_collision_mask)
+
+
+# ---------------------------------------------------------------------------
+# Physics loop
+# ---------------------------------------------------------------------------
+
+func _physics_process(delta: float) -> void:
+	if not _ready_done:
+		return
+	if _dash_cooldown_timer > 0.0:
+		_dash_cooldown_timer = maxf(0.0, _dash_cooldown_timer - delta)
+	# is_on_floor() can still be true for one tick right after Jump() sets a
+	# positive vertical velocity (before the next move_and_slide). Treat upward
+	# motion as airborne immediately so gravity/coyote/air control are correct
+	# and a second Jump() cannot consume stale floor contact.
+	var grounded_at_start := is_on_floor() and velocity.y <= 0.001
+	if grounded_at_start:
+		_coyote_timer = 0.1
+	elif _coyote_timer > 0.0:
+		_coyote_timer = maxf(0.0, _coyote_timer - delta)
+
+	_update_follow_target()
+	_update_move_to(delta)
+
+	var has_intent := false
+	var wants_run := false
+	if _dash_timer > 0.0:
+		_dash_timer = maxf(0.0, _dash_timer - delta)
+		velocity.x = _dash_direction.x * movement_config.dash_speed
+		velocity.z = _dash_direction.z * movement_config.dash_speed
+		has_intent = true
+		wants_run = true
+		_set_facing_target_from_direction(_dash_direction)
+	else:
+		var target_x := 0.0
+		var target_z := 0.0
+		if _move_active and _move_throttle > 0.0 and movement_config.can_move:
+			has_intent = true
+			target_x = _input_direction.x * _move_speed * _move_throttle
+			target_z = _input_direction.z * _move_speed * _move_throttle
+			wants_run = _move_speed > movement_config.walk_speed * 1.05
+			if movement_config.face_movement_direction:
+				_set_facing_target_from_direction(_input_direction)
+		var current_planar := Vector2(velocity.x, velocity.z)
+		var target_planar := Vector2(target_x, target_z)
+		var rate: float
+		if has_intent:
+			rate = movement_config.acceleration * (1.0 if grounded_at_start else movement_config.air_control)
+		else:
+			rate = movement_config.deceleration * (1.0 if grounded_at_start else maxf(movement_config.air_control, 0.15))
+		var next_planar := current_planar.move_toward(target_planar, rate * delta)
+		velocity.x = next_planar.x
+		velocity.z = next_planar.y
+
+	if not grounded_at_start:
+		velocity.y = maxf(velocity.y - movement_config.gravity * delta, -movement_config.terminal_fall_speed)
+	elif velocity.y < 0.0:
+		velocity.y = 0.0
+
+	_enforce_restricted_zone(delta)
+	_rotate_visual_facing(delta)
+	var pre_move_vy := velocity.y
+	move_and_slide()
+
+	var now_on_floor := is_on_floor()
+	if now_on_floor and not _was_on_floor:
+		var impact := absf(pre_move_vy)
+		landed.emit(impact)
+		if _locomotion != null:
+			_locomotion.notify_landed(impact)
+	if now_on_floor:
+		_airborne_from_jump = false
+	_was_on_floor = now_on_floor
+
+	if _move_to_active:
+		_check_move_to_progress(delta)
+
+	var planar_speed := Vector2(velocity.x, velocity.z).length()
+	if _locomotion != null:
+		_locomotion.update_locomotion(delta, planar_speed, has_intent, wants_run, now_on_floor, velocity.y)
+	if _model_pivot != null:
+		_model_pivot.UpdateAutoLookTargets()
+
+	var new_state := _compute_state(now_on_floor)
+	if new_state != _current_state:
+		_current_state = new_state
+		state_changed.emit(_current_state)
+
+
+func _compute_state(grounded: bool) -> StringName:
+	if _dash_timer > 0.0:
+		return STATE_DASHING
+	if not grounded:
+		return STATE_AIRBORNE
+	if _move_active and _move_throttle > 0.0 and Vector2(velocity.x, velocity.z).length() > 0.05:
+		return STATE_MOVING
+	return STATE_IDLE
+
+
+func _rotate_visual_facing(delta: float) -> void:
+	if _model_pivot == null:
+		return
+	var speed := movement_config.rotation_speed_degrees
+	if speed <= 0.0:
+		_model_pivot.rotation.y = wrapf(_target_yaw, -PI, PI)
+		return
+	var diff := wrapf(_target_yaw - _model_pivot.rotation.y, -PI, PI)
+	var step := deg_to_rad(speed) * delta
+	if absf(diff) <= step:
+		_model_pivot.rotation.y = wrapf(_target_yaw, -PI, PI)
+	else:
+		_model_pivot.rotation.y = wrapf(_model_pivot.rotation.y + signf(diff) * step, -PI, PI)
+
+
+func _set_facing_target_from_direction(direction: Vector3) -> void:
+	if direction.length_squared() < 0.000001:
+		return
+	_target_yaw = atan2(direction.x, direction.z)
+
+
+func _update_follow_target() -> void:
+	if _follow_target == null:
+		return
+	if not is_instance_valid(_follow_target):
+		_follow_target = null
+		_clear_move_intent()
+		return
+	var to_target := _follow_target.global_position - global_position
+	to_target.y = 0.0
+	var distance := to_target.length()
+	if distance <= _follow_stop_distance:
+		_clear_move_intent()
+		return
+	_input_direction = to_target.normalized()
+	_move_throttle = 1.0
+	_move_speed = minf(movement_config.walk_speed, movement_config.run_speed)
+	_move_active = true
+
+
+func _update_move_to(delta: float) -> void:
+	if not _move_to_active:
+		return
+	if not movement_config.can_move_to:
+		_finish_move_to(CharacterCommandResult.blocked(&"move_to_disabled", "MoveTo capability was disabled; active MoveTo cancelled."))
+		return
+	if not movement_config.can_move:
+		_finish_move_to(CharacterCommandResult.blocked(&"movement_disabled", "Movement capability was disabled; active MoveTo cancelled."))
+		return
+	var to_target := _move_to_target - global_position
+	to_target.y = 0.0
+	var distance := to_target.length()
+	if distance <= movement_config.move_to_arrival_radius:
+		_finish_move_to(CharacterCommandResult.accepted(&"arrived", "MoveTo reached its destination.", {"target": _move_to_target}))
+		return
+	_move_to_elapsed += delta
+	if _move_to_elapsed >= movement_config.move_to_timeout:
+		_finish_move_to(CharacterCommandResult.blocked(&"timeout", "MoveTo did not reach its destination within %.1f s." % movement_config.move_to_timeout, {"target": _move_to_target, "remaining_distance": distance}))
+		return
+	_input_direction = to_target / distance
+	_move_throttle = 1.0
+	_move_speed = minf(_move_speed, movement_config.run_speed)
+	_move_active = true
+
+
+func _check_move_to_progress(_delta: float) -> void:
+	if not _move_to_active:
+		return
+	var planar := _move_to_target - global_position
+	planar.y = 0.0
+	if planar.length() <= movement_config.move_to_arrival_radius:
+		_finish_move_to(CharacterCommandResult.accepted(&"arrived", "MoveTo reached its destination.", {"target": _move_to_target}))
+
+
+func _finish_move_to(result: CharacterCommandResult) -> void:
+	var was_active := _move_to_active
+	_move_to_active = false
+	_clear_move_intent()
+	_last_move_to_result = result
+	_record_result(result, true)
+	if was_active:
+		move_to_finished.emit(result)
+
+
+func _clear_move_intent() -> void:
+	_move_active = false
+	_move_throttle = 0.0
+	_input_direction = Vector3.ZERO
+
+
+func _cancel_move_to_if_any(reason: StringName, message: String) -> void:
+	if not _move_to_active:
+		return
+	_finish_move_to(CharacterCommandResult.blocked(reason, message))
+
+
+# ---------------------------------------------------------------------------
+# Public movement API
+# ---------------------------------------------------------------------------
+
+func Move(direction: Vector3, speed: float = -1.0) -> CharacterCommandResult:
+	## Planar world-space movement request. Direction's planar length is analog
+	## throttle (clamped to 1); speed is m/s (default walk speed; capped at run).
+	if not movement_config.can_move:
+		return _finish(CharacterCommandResult.unsupported(&"movement_disabled", "Movement is disabled in this configuration."))
+	if not direction.is_finite():
+		return _finish(CharacterCommandResult.blocked(&"invalid_direction", "Move direction must be finite."))
+	if not is_finite(speed):
+		return _finish(CharacterCommandResult.blocked(&"invalid_speed", "Move speed must be finite."))
+	var planar := Vector3(direction.x, 0.0, direction.z)
+	var magnitude := planar.length()
+	if magnitude < 0.000001:
+		return _finish(CharacterCommandResult.blocked(&"invalid_direction", "Move direction must have a non-zero horizontal component."))
+	if is_equal_approx(speed, -1.0):
+		speed = movement_config.walk_speed
+	if speed < 0.0:
+		return _finish(CharacterCommandResult.blocked(&"invalid_speed", "Move speed must not be negative."))
+	var status := CharacterCommandResult.accepted(&"move", "Movement intent updated.")
+	if magnitude > 1.0:
+		status = CharacterCommandResult.clamped(&"direction_clamped", "Move direction magnitude clamped to 1.", {"throttle": 1.0})
+	planar = planar / magnitude
+	var throttle := minf(magnitude, 1.0)
+	var max_move_speed := movement_config.run_speed
+	if speed > max_move_speed:
+		speed = max_move_speed
+		if status.status == CharacterCommandResult.Status.ACCEPTED:
+			status = CharacterCommandResult.clamped(&"speed_limited", "Move speed capped at run speed %.2f m/s." % max_move_speed, {"speed": speed})
+	# Restricted-zone look-ahead. Leaving a zone remains possible.
+	var probe := maxf(0.35, _capsule_radius() * 1.15)
+	var next_point := global_position + planar * probe
+	if not _is_restricted_point(global_position) and _is_restricted_point(next_point):
+		return _finish(CharacterCommandResult.blocked(&"restricted_zone", "Movement into a restricted zone was blocked.", {"point": next_point}))
+	_follow_target = null
+	_cancel_move_to_if_any(&"overridden", "MoveTo was overridden by Move().")
+	_input_direction = planar
+	_move_throttle = throttle
+	_move_speed = speed
+	_move_active = speed > 0.0 and throttle > 0.0
+	if movement_config.face_movement_direction:
+		_set_facing_target_from_direction(planar)
+	if not status.is_ok():
+		return _finish(status)
+	status.context = {"direction": planar, "speed": speed, "throttle": throttle}
+	return _finish(status)
+
+
+func Stop() -> CharacterCommandResult:
+	## Clears movement/follow intent and cancels an active MoveTo. Deceleration
+	## is performed by physics acceleration limits.
+	_follow_target = null
+	_clear_move_intent()
+	_cancel_move_to_if_any(&"cancelled", "MoveTo was cancelled by Stop().")
+	return _finish(CharacterCommandResult.accepted(&"stopped", "Movement intent cleared."))
+
+
+func Face(direction: Vector3) -> CharacterCommandResult:
+	## Turns only the visual pivot toward a planar direction. Never writes the
+	## camera or the physics body. Current facing continues to be overridden by
+	## movement while face_movement_direction is enabled.
+	if not direction.is_finite():
+		return _finish(CharacterCommandResult.blocked(&"invalid_direction", "Face direction must be finite."))
+	var planar := Vector3(direction.x, 0.0, direction.z)
+	if planar.length() < 0.000001:
+		return _finish(CharacterCommandResult.blocked(&"invalid_direction", "Face direction needs a horizontal component."))
+	_target_yaw = atan2(planar.x, planar.z)
+	return _finish(CharacterCommandResult.accepted(&"facing_set", "Visual facing target updated.", {"yaw_degrees": rad_to_deg(_target_yaw)}))
+
+
+func Jump() -> CharacterCommandResult:
+	if not movement_config.can_jump:
+		return _finish(CharacterCommandResult.unsupported(&"jump_disabled", "Jump is disabled in this configuration."))
+	if _airborne_from_jump or (not is_on_floor() and _coyote_timer <= 0.0):
+		return _finish(CharacterCommandResult.blocked(&"not_grounded", "Jump requires a floor contact or active coyote time."))
+	# Ceiling probe via shape sweep so low ceilings reject without moving.
+	var probe_height := minf(0.25, movement_config.jump_height * 0.5)
+	if test_move(global_transform, Vector3.UP * probe_height):
+		return _finish(CharacterCommandResult.blocked(&"ceiling_blocked", "Not enough headroom to jump."))
+	var launch := sqrt(2.0 * movement_config.gravity * movement_config.jump_height)
+	velocity.y = launch
+	_dash_timer = 0.0
+	_coyote_timer = 0.0
+	_was_on_floor = false
+	_airborne_from_jump = true
+	jumped.emit()
+	return _finish(CharacterCommandResult.accepted(&"jumped", "Jump launched.", {"launch_speed": launch, "height": movement_config.jump_height}))
+
+
+func Dash(direction: Vector3 = Vector3.ZERO) -> CharacterCommandResult:
+	## Short burst at dash_speed for dash_duration. World direction defaults to
+	## current movement intent, then MoveTo direction, then current facing.
+	if not movement_config.can_dash:
+		return _finish(CharacterCommandResult.unsupported(&"dash_disabled", "Dash is disabled in this configuration."))
+	if not direction.is_finite():
+		return _finish(CharacterCommandResult.blocked(&"invalid_direction", "Dash direction must be finite."))
+	if _dash_timer > 0.0:
+		return _finish(CharacterCommandResult.blocked(&"dash_in_progress", "A dash is already in progress.", {"remaining": _dash_timer}))
+	if _dash_cooldown_timer > 0.0:
+		return _finish(CharacterCommandResult.blocked(&"dash_cooldown", "Dash is cooling down for another %.2f s." % _dash_cooldown_timer, {"remaining": _dash_cooldown_timer}))
+	var planar := Vector3(direction.x, 0.0, direction.z)
+	if planar.length_squared() < 0.000001:
+		if _move_active and _input_direction.length_squared() > 0.000001:
+			planar = _input_direction
+		elif _move_to_active:
+			planar = _move_to_target - global_position
+			planar.y = 0.0
+		else:
+			var basis := _model_pivot.global_transform.basis if _model_pivot != null else global_transform.basis
+			planar = Vector3(basis.z.x, 0.0, basis.z.z)
+	if planar.length_squared() < 0.000001:
+		return _finish(CharacterCommandResult.blocked(&"invalid_direction", "Dash needs a planar direction."))
+	planar = planar.normalized()
+	var probe := maxf(0.4, _capsule_radius() * 1.4)
+	if not _is_restricted_point(global_position):
+		if _is_restricted_point(global_position + planar * probe):
+			return _finish(CharacterCommandResult.blocked(&"restricted_zone", "Dash into a restricted zone was blocked."))
+		# A dash covers dash_speed * dash_duration; reject up-front if any point
+		# of the travel segment lies inside a restricted area.
+		var dash_travel := movement_config.dash_speed * movement_config.dash_duration
+		var samples := maxi(1, ceili(dash_travel / 0.25))
+		for i in range(1, samples + 1):
+			var sample := global_position + planar * (dash_travel * float(i) / float(samples))
+			if _is_restricted_point(sample):
+				return _finish(CharacterCommandResult.blocked(&"restricted_zone", "Dash into a restricted zone was blocked.", {"point": sample}))
+	_cancel_move_to_if_any(&"overridden", "MoveTo was overridden by Dash().")
+	_follow_target = null
+	_dash_direction = planar
+	_dash_timer = movement_config.dash_duration
+	_dash_cooldown_timer = movement_config.dash_cooldown
+	_set_facing_target_from_direction(planar)
+	dash_started.emit(planar)
+	return _finish(CharacterCommandResult.accepted(&"dash_started", "Dash started.", {"direction": planar, "speed": movement_config.dash_speed, "duration": movement_config.dash_duration}))
+
+
+func MoveTo(target_position: Vector3, speed: float = -1.0) -> CharacterCommandResult:
+	## Limited local straight-line movement. Not navigation-mesh pathfinding:
+	## bounded by move_to_max_distance, horizontal obstruction rays, height
+	## delta, restricted-zone sampling and a timeout. Arrival/timeout/override is
+	## reported through move_to_finished(result).
+	if not movement_config.can_move_to:
+		return _finish(CharacterCommandResult.unsupported(&"move_to_disabled", "MoveTo is disabled in this configuration."))
+	if not target_position.is_finite():
+		return _finish(CharacterCommandResult.blocked(&"invalid_target", "MoveTo target must be finite."))
+	if not is_finite(speed):
+		return _finish(CharacterCommandResult.blocked(&"invalid_speed", "MoveTo speed must be finite."))
+	if is_equal_approx(speed, -1.0):
+		speed = movement_config.walk_speed
+	if speed < 0.0:
+		return _finish(CharacterCommandResult.blocked(&"invalid_speed", "MoveTo speed must not be negative."))
+	var status := CharacterCommandResult.accepted(&"moving_to", "MoveTo accepted.")
+	if speed > movement_config.run_speed:
+		speed = movement_config.run_speed
+		status = CharacterCommandResult.clamped(&"speed_limited", "MoveTo speed capped at run speed.", {"speed": speed})
+	var height_delta := target_position.y - global_position.y
+	if absf(height_delta) > movement_config.move_to_max_height_delta:
+		return _finish(CharacterCommandResult.blocked(&"target_height_unreachable", "MoveTo target height differs by %.2f m (limit %.2f m)." % [height_delta, movement_config.move_to_max_height_delta], {"height_delta": height_delta}))
+	if _is_restricted_point(target_position):
+		return _finish(CharacterCommandResult.blocked(&"restricted_zone", "MoveTo target is inside a restricted zone.", {"target": target_position}))
+	var planar_delta := Vector3(target_position.x - global_position.x, 0.0, target_position.z - global_position.z)
+	var distance := planar_delta.length()
+	if distance <= movement_config.move_to_arrival_radius:
+		_follow_target = null
+		_move_to_active = false
+		_clear_move_intent()
+		var arrived := CharacterCommandResult.accepted(&"arrived", "Already at the requested target.")
+		_last_move_to_result = arrived
+		move_to_finished.emit(arrived)
+		return _finish(arrived)
+	var planned := target_position
+	if distance > movement_config.move_to_max_distance:
+		planned = global_position + planar_delta / distance * movement_config.move_to_max_distance
+		planned.y = target_position.y
+		if status.status == CharacterCommandResult.Status.ACCEPTED:
+			status = CharacterCommandResult.clamped(&"target_clamped_distance", "MoveTo target clamped to %.2f m local range." % movement_config.move_to_max_distance, {"target": planned, "original_target": target_position})
+	# Restricted-zone sampling along the straight path.
+	var sample_count := int(ceil(minf(distance, movement_config.move_to_max_distance) / 0.5))
+	for i in range(1, maxi(sample_count, 1) + 1):
+		var t := float(i) / float(maxi(sample_count, 1))
+		var sample := global_position.lerp(planned, t)
+		if _is_restricted_point(sample):
+			return _finish(CharacterCommandResult.blocked(&"restricted_zone", "MoveTo path crosses a restricted zone.", {"point": sample}))
+	var obstruction := _path_obstruction(planned)
+	if obstruction != null:
+		return _finish(CharacterCommandResult.blocked(&"path_obstructed", "MoveTo path is obstructed by '%s'." % obstruction.name, {"collider": obstruction}))
+	_follow_target = null
+	_move_to_active = true
+	_move_to_target = planned
+	_move_to_elapsed = 0.0
+	_input_direction = Vector3(planned.x - global_position.x, 0.0, planned.z - global_position.z).normalized()
+	_move_throttle = 1.0
+	_move_speed = speed
+	_move_active = true
+	if movement_config.face_movement_direction:
+		_set_facing_target_from_direction(_input_direction)
+	status.context = {"target": planned, "speed": speed, "distance": global_position.distance_to(planned)}
+	return _finish(status)
+
+
+func Follow(target: Node3D, stop_distance: float = -1.0) -> CharacterCommandResult:
+	## Optional local follow: continuously walks toward a target until within
+	## stop_distance. Obstacles are resolved by ordinary collision sliding; it
+	## is not navigation-mesh pathfinding.
+	if not movement_config.can_follow:
+		return _finish(CharacterCommandResult.unsupported(&"follow_disabled", "Follow is disabled in this configuration."))
+	if target == null or not is_instance_valid(target):
+		return _finish(CharacterCommandResult.blocked(&"invalid_target", "Follow requires a valid Node3D target."))
+	if not is_finite(stop_distance):
+		return _finish(CharacterCommandResult.blocked(&"invalid_distance", "Follow stop distance must be finite."))
+	if is_equal_approx(stop_distance, -1.0):
+		stop_distance = movement_config.follow_stop_distance
+	if stop_distance < 0.0:
+		return _finish(CharacterCommandResult.blocked(&"invalid_distance", "Follow stop distance must not be negative."))
+	_cancel_move_to_if_any(&"overridden", "MoveTo was overridden by Follow().")
+	_follow_target = target
+	_follow_stop_distance = stop_distance
+	follow_target_changed.emit(target)
+	return _finish(CharacterCommandResult.accepted(&"following", "Following target.", {"target_name": String(target.name), "stop_distance": stop_distance}))
+
+
+func Climb(_direction: Vector3 = Vector3.ZERO, _height: float = 1.0) -> CharacterCommandResult:
+	## Optional interface, intentionally not implemented for this character.
+	return _finish(CharacterCommandResult.unsupported(&"climb_not_implemented", "Climb is not implemented for this character foundation.", {"can_climb": movement_config.can_climb}))
+
+
+func TeleportTo(target_position: Vector3, yaw_degrees: float = NAN) -> CharacterCommandResult:
+	## Administrative reset used by the playground's safe spawn. Not part of
+	## normal movement; checks finite input and clears all active motion.
+	if not target_position.is_finite():
+		return _finish(CharacterCommandResult.blocked(&"invalid_target", "Teleport position must be finite."))
+	if not is_nan(yaw_degrees) and not is_finite(yaw_degrees):
+		return _finish(CharacterCommandResult.blocked(&"invalid_yaw", "Teleport yaw must be finite or omitted."))
+	_cancel_move_to_if_any(&"cancelled", "MoveTo was cancelled by TeleportTo().")
+	_follow_target = null
+	_clear_move_intent()
+	_dash_timer = 0.0
+	_dash_direction = Vector3.ZERO
+	_dash_cooldown_timer = 0.0
+	velocity = Vector3.ZERO
+	global_position = target_position
+	_was_on_floor = false
+	_airborne_from_jump = false
+	_coyote_timer = 0.0
+	if is_finite(yaw_degrees):
+		_target_yaw = deg_to_rad(yaw_degrees)
+		if _model_pivot != null:
+			_model_pivot.rotation.y = wrapf(_target_yaw, -PI, PI)
+	else:
+		_target_yaw = _model_pivot.rotation.y if _model_pivot != null else 0.0
+	if _locomotion != null:
+		_locomotion.force_idle()
+	reset_physics_interpolation()
+	return _finish(CharacterCommandResult.accepted(&"teleported", "Character reset to the requested safe point.", {"target": target_position}))
+
+
+# ---------------------------------------------------------------------------
+# Configuration / appearance integration
+# ---------------------------------------------------------------------------
+
+func ApplyMovementConfig(new_config: CharacterMovementConfig) -> CharacterCommandResult:
+	if new_config == null:
+		return _finish(CharacterCommandResult.blocked(&"invalid_config", "Movement config cannot be null."))
+	movement_config = new_config.sanitized_copy()
+	_apply_config_properties()
+	if not movement_config.can_move:
+		_clear_move_intent()
+		_cancel_move_to_if_any(&"movement_disabled", "MoveTo cancelled because movement was disabled.")
+	elif not movement_config.can_move_to:
+		_cancel_move_to_if_any(&"move_to_disabled", "MoveTo cancelled because its capability was disabled.")
+	if not movement_config.can_dash:
+		_dash_timer = 0.0
+	return _finish(CharacterCommandResult.accepted(&"config_applied", "Movement configuration applied."))
+
+
+func ApplyBodyVisualAdjustments(height_scale: float, width_scale: float, leg_extension: float) -> CharacterCommandResult:
+	## Keeps the capsule (physical body) synchronized with the rig's committed
+	## shared-skeleton body parameters. The CharacterBody origin stays at ground
+	## level; capsule center rises by half the new total height. Visual offset
+	## for leg length is owned by AppearanceManager on ModelPivot.
+	if not is_finite(height_scale) or not is_finite(width_scale) or not is_finite(leg_extension):
+		return CharacterCommandResult.blocked(&"invalid_body_scale", "Body scale inputs must be finite.")
+	var h := clampf(height_scale, 0.8, 1.25)
+	var w := clampf(width_scale, 0.8, 1.25)
+	var ext := clampf(leg_extension, -0.12, 0.2)
+	_character_height = clampf(_base_capsule_height * h + ext, 1.2, 2.4)
+	if _collision != null and _collision.shape is CapsuleShape3D:
+		var capsule := _collision.shape as CapsuleShape3D
+		capsule.height = _character_height
+		capsule.radius = clampf(_base_capsule_radius * w, 0.18, 0.6)
+		_collision.position.y = _character_height * 0.5
+	if _camera_rig != null:
+		_camera_rig.SetFollowTargetHeight(_character_height * 0.78)
+	var status := CharacterCommandResult.accepted(&"body_adjusted", "Collision capsule synchronized.", {"height": _character_height, "radius": _capsule_radius()})
+	if not is_equal_approx(height_scale, h) or not is_equal_approx(width_scale, w) or not is_equal_approx(leg_extension, ext):
+		status.status = CharacterCommandResult.Status.CLAMPED
+		status.reason = &"body_scale_clamped"
+	return status
+
+
+# ---------------------------------------------------------------------------
+# Queries and helpers
+# ---------------------------------------------------------------------------
+
+func get_horizontal_speed() -> float:
+	return Vector2(velocity.x, velocity.z).length()
+
+
+func get_state_name() -> StringName:
+	return _current_state
+
+
+func get_last_result() -> CharacterCommandResult:
+	return _last_result
+
+
+func get_last_move_to_result() -> CharacterCommandResult:
+	return _last_move_to_result
+
+
+func get_recent_results() -> Array[Dictionary]:
+	return _recent_results.duplicate(true)
+
+
+func get_rejected_results() -> Array[Dictionary]:
+	return _rejected_results.duplicate(true)
+
+
+func is_move_to_active() -> bool:
+	return _move_to_active
+
+
+func get_move_to_target() -> Vector3:
+	return _move_to_target
+
+
+func get_dash_cooldown_remaining() -> float:
+	return _dash_cooldown_timer
+
+
+func is_dashing() -> bool:
+	return _dash_timer > 0.0
+
+
+func get_character_height() -> float:
+	return _character_height
+
+
+func get_model_pivot() -> CharacterRig:
+	return _model_pivot
+
+
+func get_camera_rig() -> OrbitCameraRig:
+	return _camera_rig
+
+
+func get_locomotion() -> LocomotionAnimator:
+	return _locomotion
+
+
+func _capsule_radius() -> float:
+	if _collision != null and _collision.shape is CapsuleShape3D:
+		return (_collision.shape as CapsuleShape3D).radius
+	return _base_capsule_radius
+
+
+func _enforce_restricted_zone(delta: float) -> bool:
+	## Continuous guard for held movement intents: Move()/MoveTo() also check
+	## ahead, but physics must independently prevent crossing a zone boundary
+	## after an accepted request. Leaving a zone is always allowed.
+	var horizontal := Vector3(velocity.x, 0.0, velocity.z)
+	if horizontal.length_squared() < 0.000001:
+		return false
+	if _is_restricted_point(global_position):
+		return false
+	var direction := horizontal.normalized()
+	var probe := global_position + horizontal * maxf(delta, 0.0) + direction * maxf(_capsule_radius() * 0.9, 0.2)
+	if not _is_restricted_point(probe):
+		return false
+	velocity.x = 0.0
+	velocity.z = 0.0
+	if _dash_timer > 0.0:
+		_dash_timer = 0.0
+	var was_move_to := _move_to_active
+	_follow_target = null
+	var blocked_result := CharacterCommandResult.blocked(&"restricted_zone", "Movement into a restricted zone was blocked.", {"point": probe})
+	_last_result = blocked_result
+	if was_move_to:
+		_finish_move_to(blocked_result)
+	else:
+		_clear_move_intent()
+		_record_result(blocked_result, false)
+	return true
+
+
+func _is_restricted_point(point: Vector3) -> bool:
+	var space := get_world_3d().direct_space_state
+	if space == null:
+		return false
+	var query := PhysicsPointQueryParameters3D.new()
+	query.position = Vector3(point.x, global_position.y + 0.65, point.z)
+	query.collision_mask = movement_config.restricted_collision_mask
+	query.collide_with_areas = true
+	query.collide_with_bodies = false
+	query.exclude = [get_rid()]
+	return not space.intersect_point(query, 1).is_empty()
+
+
+func _path_obstruction(target: Vector3) -> Node:
+	var space := get_world_3d().direct_space_state
+	if space == null:
+		return null
+	for height_offset in [0.45, 1.15]:
+		var from: Vector3 = global_position + Vector3.UP * float(height_offset)
+		var to: Vector3 = target + Vector3.UP * float(height_offset)
+		var query := PhysicsRayQueryParameters3D.create(from, to, movement_config.world_collision_mask)
+		query.exclude = [get_rid()]
+		query.collide_with_areas = false
+		var hit := space.intersect_ray(query)
+		if not hit.is_empty():
+			return hit.get("collider") as Node
+	return null
+
+
+func _finish(result: CharacterCommandResult) -> CharacterCommandResult:
+	_last_result = result
+	_record_result(result, false)
+	return result
+
+
+func _record_result(result: CharacterCommandResult, from_signal_only: bool) -> void:
+	var entry := result.to_dict()
+	entry["time_ms"] = Time.get_ticks_msec()
+	_recent_results.append(entry)
+	if _recent_results.size() > max_result_history:
+		_recent_results.pop_front()
+	if not result.is_ok():
+		_rejected_results.append(entry)
+		if _rejected_results.size() > max_result_history:
+			_rejected_results.pop_front()
+	if not from_signal_only:
+		command_processed.emit(result)
+		if not result.is_ok():
+			command_rejected.emit(result)
+
+
+func _emit_result(result: CharacterCommandResult) -> void:
+	_last_result = result
+	_record_result(result, false)

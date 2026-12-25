@@ -1,0 +1,33 @@
+[gd_scene load_steps=6 format=3]
+
+[ext_resource type="Script" path="res://scripts/character/playground.gd" id="1_playground"]
+[ext_resource type="Script" path="res://scripts/character/playground_world.gd" id="2_world"]
+[ext_resource type="PackedScene" path="res://scenes/player_character.tscn" id="3_player"]
+[ext_resource type="Script" path="res://scripts/character/debug_overlay.gd" id="4_overlay"]
+[ext_resource type="Script" path="res://scripts/character/playground_ui.gd" id="5_ui"]
+
+[node name="CharacterPlayground" type="Node3D"]
+script = ExtResource("1_playground")
+
+[node name="World" type="Node3D" parent="."]
+script = ExtResource("2_world")
+
+[node name="PlayerCharacter" parent="." instance=ExtResource("3_player")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.02, 0)
+
+[node name="DebugLayer" type="CanvasLayer" parent="."]
+layer = 8
+
+[node name="DebugOverlay" type="Control" parent="DebugLayer"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+script = ExtResource("4_overlay")
+
+[node name="PlaygroundUI" type="CanvasLayer" parent="."]
+layer = 10
+script = ExtResource("5_ui")
