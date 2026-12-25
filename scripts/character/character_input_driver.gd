@@ -179,8 +179,9 @@ func _update_gamepad_camera(delta: float) -> void:
 		return
 	var look := Input.get_vector(&"look_left", &"look_right", &"look_up", &"look_down", 0.2)
 	if look.length_squared() > 0.0001:
-		# Stick right => yaw right; stick down => camera rises / looks down.
-		var orbit := Vector2(look.x * camera_stick_yaw_speed * delta, look.y * camera_stick_pitch_speed * delta)
+		# Stick right turns the view right (decreasing orbit yaw); stick down
+		# raises the camera / looks down (increasing pitch).
+		var orbit := Vector2(-look.x * camera_stick_yaw_speed * delta, look.y * camera_stick_pitch_speed * delta)
 		_camera_rig.Orbit(orbit)
 	var zoom_in := Input.get_action_strength(&"gamepad_zoom_in")
 	var zoom_out := Input.get_action_strength(&"gamepad_zoom_out")
@@ -197,7 +198,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		var captured := Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
 		var right_down := (motion.button_mask & MOUSE_BUTTON_MASK_RIGHT) != 0
 		if captured or (right_down if require_right_mouse_for_drag else true):
-			_camera_rig.Orbit(Vector2(motion.relative.x * mouse_yaw_sensitivity, motion.relative.y * mouse_pitch_sensitivity))
+			# Mouse right turns the view right; mouse down looks down.
+			_camera_rig.Orbit(Vector2(-motion.relative.x * mouse_yaw_sensitivity, motion.relative.y * mouse_pitch_sensitivity))
 			get_viewport().set_input_as_handled()
 	elif event is InputEventMouseButton:
 		var button := event as InputEventMouseButton

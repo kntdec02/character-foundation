@@ -173,15 +173,17 @@ work, debug toggles don't error, UI and touch layers isolate input.
 ### Phase 5 — Android performance and delivery
 
 - `PerformanceManager` implements runtime-only LOW/MEDIUM/HIGH tiers:
-  - LOW: 0.75x 3D render scale, LOD end/begin 2.5/2.2 m, sun shadows off,
-    camera far 80 m, secondary motion and foot IK off. Secondary toggling
-    deactivates SpringBone, EyeJitter and WiggleBone modifiers on both rigs.
-  - MEDIUM: 1.0x, authored 5.0/4.5 m LOD, 25 m sun shadows, far 150 m,
-    secondary on, foot IK off.
-  - HIGH: 1.0x, 7.5/7.0 m LOD, 45 m sun shadows, far 200 m, secondary and foot
-    IK on.
+  - LOW: 0.75x 3D render scale, LOD high end/low begin 2.2/2.2 m (equal, zero
+    margins, no overlap), sun shadows off, camera far 80 m, secondary motion
+    and foot IK off. Secondary toggling deactivates SpringBone, EyeJitter and
+    WiggleBone modifiers on both rigs.
+  - MEDIUM: 1.0x, LOD high end/low begin 4.5/4.5 m (equal, zero margins, no
+    overlap), 25 m sun shadows, far 150 m, secondary on, foot IK off.
+  - HIGH: 1.0x, LOD high end/low begin 7.0/7.0 m (equal, zero margins, no
+    overlap), 45 m sun shadows, far 200 m, secondary and foot IK on.
   Tier changes also re-apply LOD ranges/visibility to generated accessory
-  meshes. Accessories can be hidden independently while remaining equipped.
+  meshes. Phase 2 changed these from the initial overlapping values after the
+  first physical playtest identified the overlap defect (see audit §6.7). Accessories can be hidden independently while remaining equipped.
   Telemetry uses `Performance` monitors + viewport/adapter/motion/accessory
   state and drives UI/tests; headless host readings are explicitly not device
   measurements.
@@ -231,7 +233,9 @@ wrapper):
 - Runtime data/presets under `data/appearance/`; tint shader under
   `scripts/character/shaders/`.
 - Tests under `tests/`:
-  - `test_character_foundation.gd`: **PASS, 1166 checks, 0 failures** (exit 0).
+  - `test_character_foundation.gd`: **PASS, 1405 checks, 0 failures** (exit 0)
+    after Phase 2 mobile-playtest regression coverage was added (Phase 1 had
+    1,166 checks).
     The suite includes nine section-completion sentinels so a runtime script
     error that aborts a section cannot produce a false PASS. It verifies
     successful user-save path backup/restore and removes temporary save files.
@@ -250,3 +254,28 @@ remain separate evidence not yet available. Configura was assessed at pinned
 commit `0a7b08b74a5a7e684d3242cf3f1140cffed023cb` and deliberately not vendored;
 the native layer provides the validated APIs and keeps the repository small and
 exportable without its editor/example tree.
+
+
+## Phase 2 mobile-playtest correction status (2026-12-25)
+
+After the first physical Android playtest of the Phase 1 APK, Phase 2 applied
+targeted corrections without changing the foundation architecture or authored
+assets: screen-relative movement/camera basis and input signs; camera pitch/
+near-clip/collision/occlusion-hide tuning; runtime-derived double-sided cloth
+shader for the 26 authored cloth surfaces with preserved outline next-pass and
+untouched authored GLB/materials/shaders; equal zero-overlap LOD handoffs
+(LOW 2.2/2.2 m, MEDIUM 4.5/4.5 m, HIGH 7.0/7.0 m); multitouch deadzone/
+hysteresis/response/smoothing and atomic cancellation on tab/hide/focus/resize;
+a fully closable safe-area-aware six-category mobile UI with 48 px targets,
+friendly labels, visible values/reset buttons and Diagnostics-only raw output;
+six labelled stations with improved contrast; and a clean zoomable Inspect
+mode.
+
+`tests/test_character_foundation.gd` passes **1,405 checks, 0 failures** with
+9/9 sentinels locally; both smoke tests and `tools/ci/verify_project.py` pass.
+CI requires the exact new 1,405-check count plus 9/9 sentinels and clean-error logs.
+See `docs/character-audit.md` §6.7 for evidence and the verification boundary.
+**No second physical device playtest has been performed yet**, so visual
+Mobile/Vulkan rendering, touch feel, real performance and multi-resolution
+device layout remain unconfirmed; use the Phase 2 physical Android retest
+checklist in `README.md`.

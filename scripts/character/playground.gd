@@ -6,6 +6,7 @@ extends Node3D
 ## remain reusable outside this scene.
 
 signal debug_overlay_toggled(enabled: bool)
+signal inspection_mode_changed(enabled: bool)
 
 @export var player_path: NodePath = ^"PlayerCharacter"
 @export var world_path: NodePath = ^"World"
@@ -19,6 +20,10 @@ var _ui: CharacterPlaygroundUI
 var _overlay: CharacterPlaygroundDebugOverlay
 var _debug_enabled: bool = false
 var _result_banner: CharacterCommandResult
+var _inspection_mode: bool = false
+
+const INSPECTION_DISTANCE: float = 2.8
+const INSPECTION_PITCH: float = 8.0
 
 
 func _enter_tree() -> void:
@@ -55,6 +60,22 @@ func _ready() -> void:
 			_overlay.visible = true
 
 
+func _process(_delta: float) -> void:
+	_update_camera_occlusion_feedback()
+
+
+func _update_camera_occlusion_feedback() -> void:
+	if _player == null:
+		return
+	var rig := _player.get_model_pivot()
+	var camera := _player.get_camera_rig()
+	if rig == null or camera == null:
+		return
+	var hide_body := camera.is_occluded_too_close()
+	if rig.is_hidden_for_camera() != hide_body:
+		rig.SetCameraTooCloseHidden(hide_body)
+
+
 func _physics_process(_delta: float) -> void:
 	if _player == null or _world == null:
 		return
@@ -80,6 +101,37 @@ func safe_reset() -> CharacterCommandResult:
 	if camera != null:
 		camera.ResetCamera()
 	return CharacterCommandResult.accepted(&"safe_reset", "Character returned to the spawn point; motion, pose and camera reset.", {"spawn": _world.get_spawn_position()})
+
+
+func set_inspection_mode(enabled: bool) -> CharacterCommandResult:
+	## Clean inspection mode: uncluttered studio stage, independent orbit
+	## camera and convenient zoom. Movement/camera/touch controls remain live.
+	if _player == null or _world == null:
+		return CharacterCommandResult.blocked(&"playground_not_ready", "Playground world/player is not ready.")
+	if _inspection_mode == enabled:
+		return CharacterCommandResult.accepted(&"inspection_mode", "Inspection mode already %s." % ("on" if enabled else "off"), {"enabled": enabled})
+	_inspection_mode = enabled
+	_world.set_inspection_mode(enabled)
+	_player.Stop()
+	var touch := _player.get_node_or_null("TouchLayer/TouchControls") as CharacterTouchControls
+	if touch != null:
+		touch.cancel_active_touches()
+	_player.TeleportTo(_world.get_spawn_position(), _world.get_spawn_yaw_degrees())
+	var camera := _player.get_camera_rig()
+	if camera != null:
+		camera.ResetCamera()
+		if enabled:
+			camera.SetDistance(INSPECTION_DISTANCE)
+			camera.SetPitchDegrees(INSPECTION_PITCH)
+	var rig := _player.get_model_pivot()
+	if rig != null:
+		rig.SetCameraTooCloseHidden(false)
+	inspection_mode_changed.emit(enabled)
+	return CharacterCommandResult.accepted(&"inspection_mode", "Inspection mode %s." % ("on" if enabled else "off"), {"enabled": enabled})
+
+
+func is_inspection_mode() -> bool:
+	return _inspection_mode
 
 
 func toggle_debug_overlay() -> CharacterCommandResult:

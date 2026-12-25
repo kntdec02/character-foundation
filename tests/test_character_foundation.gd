@@ -23,8 +23,8 @@ var driver: CharacterInputDriver
 var touch: CharacterTouchControls
 var default_config: CharacterMovementConfig
 var default_cam_smooth: float = 10.0
-var default_cam_min_pitch: float = -55.0
-var default_cam_max_pitch: float = 70.0
+var default_cam_min_pitch: float = -20.0
+var default_cam_max_pitch: float = 65.0
 var _user_save_tracked: bool = false
 var _user_save_had_backup: bool = false
 var _user_save_backup: String = ""
@@ -112,6 +112,13 @@ func _ui_find(node_name: String) -> Node:
 	if ui == null or ui.get_root() == null:
 		return null
 	return ui.get_root().find_child(node_name, true, false)
+
+
+func _collect_ui_controls(node: Node, out: Array) -> void:
+	if node is BaseButton or node is HSlider:
+		out.append(node)
+	for child in node.get_children():
+		_collect_ui_controls(child, out)
 
 
 func _press_ui(node_name: String, label: String = "") -> bool:
@@ -312,8 +319,21 @@ func _test_scene() -> void:
 	_check(loco != null, "locomotion animator exists")
 	_check(loco.get_current_animation() == &"Idle", "initial authored Idle clip playing")
 	_check(loco.was_legacy_state_machine_removed(), "competing legacy state machine disabled")
-	_check(world.get_child_count() == 25, "playground world built")
+	_check(world.get_child_count() >= 32, "playground world built with stations, cover and inspection stage (children=%d)" % world.get_child_count())
 	_check(world.get_look_target_node() != null and world.get_sun() != null and world.get_restricted_zone_area() != null, "world landmark nodes exist")
+	_check(world.get_fill_light() != null and world.get_environment() != null, "playground fill light and environment exist for improved contrast")
+	var env := world.get_environment()
+	_check(env != null and env.background_color.v > 0.15 and env.ambient_light_energy > 0.5, "arena background and ambient lighting provide visible contrast")
+	var station_summary := world.get_station_summary()
+	var station_titles: Array[String] = []
+	for station_entry in station_summary:
+		station_titles.append(String(station_entry.get("title", "")))
+		_check(String(station_entry.get("label_text", "")).length() > 6, "station '%s' has readable signed label" % String(station_entry.get("name", "?")))
+	_check(world.get_station_nodes().size() == 6, "six identifiable arena stations exist")
+	for required_station in ["MOVEMENT", "SLOPES", "OBSTACLES", "CAMERA", "POSING", "APPEARANCE"]:
+		_check(station_titles.has(required_station), "arena station '%s' is labelled" % required_station)
+	_check(ProjectSettings.get_setting("rendering/renderer/rendering_method.mobile", "") == "mobile", "Android override uses Mobile/Vulkan renderer setting")
+	_check(bool(ProjectSettings.get_setting("rendering/textures/vram_compression/import_etc2_astc", false)), "ETC2/ASTC texture import enabled for mobile")
 	_check(world.get_restricted_zone_area().is_in_group(&"restricted_zone"), "restricted zone marked")
 	_check(cam.GetCamera() != null and cam.GetCamera().current, "independent current camera")
 	_check(ui.get_active_tab() == &"movement", "UI defaults to movement tab")
@@ -331,6 +351,54 @@ func _test_scene() -> void:
 	if _check(hair_mesh != null, "Hair_Highpoly mesh present"):
 		var mat := hair_mesh.get_active_material(0)
 		_check(mat != null and mat.resource_path == "res://assets/Rosalie_Blackwood/materials/Hair_Material.tres", "authored hair material untouched")
+
+	# Phase 2 rendering regression: runtime-only double-sided cloth fix and original assets intact.
+	var cloth_state := rig.get_cloth_material_state()
+	var cloth_surfaces := rig.get_double_sided_cloth_surface_count()
+	_check(cloth_surfaces == 26 and int(cloth_state.get("surfaces", -1)) == 26, "all 26 authored cloth surfaces receive runtime override (actual=%d)" % cloth_surfaces)
+	_check(bool(cloth_state.get("double_sided", false)) and String(cloth_state.get("shader_path", "")) == CharacterRig.DOUBLE_SIDED_CLOTH_SHADER_PATH, "cloth state reports derived double-sided shader")
+	var derived_shader := load(CharacterRig.DOUBLE_SIDED_CLOTH_SHADER_PATH) as Shader
+	_check(derived_shader != null and derived_shader.code.contains("cull_disabled"), "derived cloth shader uses cull_disabled")
+	var authored_cell := load("res://assets/Rosalie_Blackwood/shaders/cell_shader.gdshader") as Shader
+	var authored_outline := load("res://assets/Rosalie_Blackwood/shaders/outline_shader.gdshader") as Shader
+	_check(authored_cell != null and authored_cell.code.contains("cull_back"), "authored cell shader still original cull_back")
+	_check(authored_outline != null and authored_outline.code.contains("cull_front"), "authored outline shader still original cull_front")
+	var authored_cloth_text := FileAccess.get_file_as_string("res://assets/Rosalie_Blackwood/materials/Cloth_Material.tres")
+	_check(authored_cloth_text.contains("cell_shader.gdshader") and authored_cloth_text.contains("outline_shader.gdshader"), "authored Cloth_Material.tres resource still references original shaders/pass")
+	var cloth_checked := 0
+	var cloth_overrides_ok := true
+	var cloth_params_ok := true
+	var non_cloth_forced := 0
+	for candidate in visuals.find_children("*", "MeshInstance3D", true, false):
+		var mi := candidate as MeshInstance3D
+		if mi == null or mi.mesh == null:
+			continue
+		for si in mi.mesh.get_surface_count():
+			var source := mi.mesh.surface_get_material(si)
+			var active := mi.get_active_material(si)
+			var is_cloth := source != null and source.resource_path.ends_with("Cloth_Material.tres")
+			if is_cloth:
+				cloth_checked += 1
+				var override_mat := active as ShaderMaterial
+				if override_mat == null or override_mat == source or override_mat.shader != derived_shader or override_mat.get_meta(&"render_fix", "") != &"double_sided_cloth" or override_mat.next_pass == null or override_mat.get_shader_parameter("albedo_texture") == null:
+					cloth_overrides_ok = false
+				if source is ShaderMaterial and override_mat != null:
+					if override_mat.render_priority != (source as ShaderMaterial).render_priority:
+						cloth_params_ok = false
+					for prop in (source as ShaderMaterial).get_property_list():
+						var pname := String(prop.get("name", ""))
+						if not pname.begins_with("shader_parameter/"):
+							continue
+						var key := pname.trim_prefix("shader_parameter/")
+						var src_val: Variant = (source as ShaderMaterial).get_shader_parameter(key)
+						if src_val != null and override_mat.get_shader_parameter(key) != src_val:
+							cloth_params_ok = false
+			elif active != source and active is ShaderMaterial and (active as ShaderMaterial).shader == derived_shader:
+				non_cloth_forced += 1
+	_check(cloth_checked == 26, "probe found 26 cloth surfaces across both LODs (actual=%d)" % cloth_checked)
+	_check(cloth_overrides_ok, "every cloth surface override is derived, double-sided, textured and keeps outline next_pass")
+	_check(cloth_params_ok, "cloth overrides copy shader parameters and render priority")
+	_check(non_cloth_forced == 0, "non-cloth surfaces are not blindly forced two-sided")
 	_section_done()
 
 
@@ -388,6 +456,57 @@ func _test_movement() -> void:
 	player.Stop()
 	await _wait_physics(10)
 
+	# Phase 2 regression: verify all four cardinal directions and diagonals at
+	# camera yaw 0/90/180/270 against ground-projected forward x up ground truth.
+	var mapping_cases := {
+		"up": [Vector2(0, -1), "forward"],
+		"down": [Vector2(0, 1), "back"],
+		"left": [Vector2(-1, 0), "left"],
+		"right": [Vector2(1, 0), "right"],
+		"up_left": [Vector2(-1, -1), "forward_left"],
+		"up_right": [Vector2(1, -1), "forward_right"],
+		"down_left": [Vector2(-1, 1), "back_left"],
+		"down_right": [Vector2(1, 1), "back_right"],
+	}
+	for yaw_value in [0.0, 90.0, 180.0, 270.0]:
+		cam.SetYawDegrees(yaw_value)
+		var forward := cam.GetForward()
+		forward.y = 0.0
+		forward = forward.normalized()
+		var expected_right := forward.cross(Vector3.UP).normalized()
+		var right := cam.GetRight()
+		_check_vec(right, expected_right, 0.001, "yaw %.0f GetRight equals forward x up" % yaw_value)
+		for case_name in mapping_cases:
+			var stick_input: Vector2 = mapping_cases[case_name][0]
+			var expected: Vector3
+			match String(mapping_cases[case_name][1]):
+				"forward": expected = forward
+				"back": expected = -forward
+				"left": expected = -right
+				"right": expected = right
+				"forward_left": expected = (forward - right).normalized()
+				"forward_right": expected = (forward + right).normalized()
+				"back_left": expected = (-forward - right).normalized()
+				"back_right": expected = (-forward + right).normalized()
+			var actual_dir := touch.get_movement_direction_for_stick(stick_input)
+			_check_vec(actual_dir, expected, 0.001, "yaw %.0f joystick %s maps screen-relative" % [yaw_value, case_name])
+	# Actual motion for two cardinal directions at different yaws.
+	await _reset_player()
+	cam.SetYawDegrees(90.0)
+	var right_move := touch.get_movement_direction_for_stick(Vector2(1, 0))
+	_expect(player.Move(right_move, 1.4), CharacterCommandResult.Status.ACCEPTED, &"move", "Move accepts yaw 90 screen-right direction")
+	await _wait_physics(14)
+	_check(player.global_position.z > 0.12 and absf(player.global_position.x) < 0.1, "yaw 90 joystick right moves +Z without +X drift")
+	player.Stop()
+	await _reset_player()
+	cam.SetYawDegrees(180.0)
+	var up_move := touch.get_movement_direction_for_stick(Vector2(0, -1))
+	_expect(player.Move(up_move, 1.4), CharacterCommandResult.Status.ACCEPTED, &"move", "Move accepts yaw 180 screen-up direction")
+	await _wait_physics(14)
+	_check(player.global_position.z < -0.12 and absf(player.global_position.x) < 0.1, "yaw 180 joystick up moves -Z without X drift")
+	player.Stop()
+	await _wait_physics(8)
+
 	# Facing and camera independence.
 	await _reset_player()
 	_expect(player.Face(Vector3(1, 0, 0)), CharacterCommandResult.Status.ACCEPTED, &"facing_set", "Face sets facing target")
@@ -400,6 +519,12 @@ func _test_movement() -> void:
 	_check_close(cam.GetYawDegrees(), fposmod(cam_before + 95.0, 360.0), 0.01, "camera yaw orbits independently")
 	_check_close(rig.rotation.y, facing_yaw, 0.0001, "camera orbit does not rotate idle character")
 	_check_close(player.rotation.y, 0.0, 0.0001, "controller root rotation never written by camera")
+	for yaw_value in [0.0, 90.0, 180.0, 270.0]:
+		cam.SetYawDegrees(yaw_value)
+		_expect(cam.Orbit(Vector2(15.0, 4.0)), CharacterCommandResult.Status.ACCEPTED, &"orbited", "orbit accepted at yaw %.0f" % yaw_value)
+		await _wait_physics(2)
+		_check_close(rig.rotation.y, facing_yaw, 0.0001, "orbiting at yaw %.0f leaves idle character facing unchanged" % yaw_value)
+		_check(player.get_horizontal_speed() < 0.05 and player.get_state_name() == &"idle", "orbiting at yaw %.0f leaves character idle/stationary" % yaw_value)
 
 	# Jump, immediate double-jump rejection, airborne fallback, landing.
 	await _reset_player()
@@ -597,6 +722,12 @@ func _test_camera() -> void:
 	_check_close(cam.GetYawDegrees(), 0.0, 0.01, "reset yaw defaults to 0")
 	_check_close(cam.GetPitchDegrees(), 12.0, 0.01, "reset pitch defaults to 12")
 	_check_close(cam.GetTargetDistance(), 3.6, 0.01, "reset distance defaults to 3.6")
+	_check_close(cam.min_pitch_degrees, -20.0, 0.01, "default minimum pitch is -20 deg")
+	_check_close(cam.max_pitch_degrees, 65.0, 0.01, "default maximum pitch is 65 deg")
+	_check_close(cam.near_clip, 0.08, 0.001, "camera near clip tightened to 0.08 m")
+	_check_close(cam.collision_radius, 0.26, 0.001, "camera collision sphere radius is 0.26 m")
+	_check_close(cam.collision_margin, 0.16, 0.001, "camera collision margin is 0.16 m")
+	_check_close(cam.occlusion_hide_distance, 0.8, 0.001, "camera interior-hide threshold is 0.8 m")
 	_expect(cam.SetYawDegrees(370.0), CharacterCommandResult.Status.ACCEPTED, &"yaw_set", "yaw 370 accepted")
 	_check_close(cam.GetYawDegrees(), 10.0, 0.01, "yaw wraps into [0,360)")
 	_expect(cam.SetYawDegrees(-90.0), CharacterCommandResult.Status.ACCEPTED, &"yaw_set", "negative yaw accepted")
@@ -666,8 +797,8 @@ func _test_camera() -> void:
 	_expect(cam.SetPreset(&"right"), CharacterCommandResult.Status.ACCEPTED, &"camera_preset", "right preset")
 	_check_close(cam.GetYawDegrees(), 90.0, 0.01, "right preset yaw 90")
 	_check_vec(cam.GetForward(), Vector3(1, 0, 0), 0.01, "yaw 90 forward +X")
-	_check_vec(cam.GetRight(), Vector3(0, 0, -1), 0.01, "yaw 90 right -Z")
-	_check_vec(cam.GetPlanarBasis().x, Vector3(0, 0, -1), 0.01, "planar basis right column")
+	_check_vec(cam.GetRight(), Vector3(0, 0, 1), 0.01, "yaw 90 right +Z (forward x up)")
+	_check_vec(cam.GetPlanarBasis().x, Vector3(0, 0, 1), 0.01, "planar basis right column")
 	_check_vec(cam.GetPlanarBasis().z, Vector3(1, 0, 0), 0.01, "planar basis forward column")
 	_expect(cam.SetPreset(&"left"), CharacterCommandResult.Status.ACCEPTED, &"camera_preset", "left preset")
 	_check_close(cam.GetYawDegrees(), 270.0, 0.01, "left preset yaw 270")
@@ -687,9 +818,13 @@ func _test_camera() -> void:
 	_check(cam.GetActualDistance() < 1.3, "camera collision shortens spring arm near perimeter wall (actual %.3f)" % cam.GetActualDistance())
 	_check(cam.GetActualDistance() >= 0.0, "collision distance non-negative")
 	_check_close(cam.GetTargetDistance(), 3.6, 0.01, "zoom target unchanged by collision")
+	_check(cam.GetActualDistance() < cam.occlusion_hide_distance, "collision test brings camera inside interior-hide threshold (actual %.3f)" % cam.GetActualDistance())
+	_check(rig.is_hidden_for_camera() and not rig.get_visuals().visible, "visual rig hides when camera is too close to avoid clipped interior geometry")
 	await _reset_player()
 	await _wait_physics(20)
+	await _wait_process(3)
 	_check(cam.GetActualDistance() > 3.0, "camera returns toward target distance in open space (actual %.3f)" % cam.GetActualDistance())
+	_check(not rig.is_hidden_for_camera() and rig.get_visuals().visible, "visual rig restores when camera returns to open space")
 	_check_close(rig.rotation.y, facing_before, 0.0001, "camera edits never wrote character facing")
 	_check(player.is_on_floor(), "player settles after camera tests")
 	_section_done()
@@ -769,7 +904,7 @@ func _test_input_and_touch() -> void:
 	await _wait_physics(3)
 	Input.action_release(&"look_right")
 	await _wait_physics(1)
-	_check(cam.GetYawDegrees() > 0.5, "gamepad right stick orbits camera yaw")
+	_check(wrapf(cam.GetYawDegrees(), -180.0, 180.0) < -0.5, "gamepad right stick orbits camera yaw rightward")
 	cam.ResetCamera()
 
 	# Mouse drag requires right button; wheel zoom; free screen position.
@@ -781,8 +916,8 @@ func _test_input_and_touch() -> void:
 	_check_close(cam.GetYawDegrees(), 0.0, 0.001, "left/unbuttoned mouse motion does not orbit when right-drag required")
 	_push_mouse_motion(free_pos, Vector2(50, 20), MOUSE_BUTTON_MASK_RIGHT)
 	await _wait_process(1)
-	_check_close(cam.GetYawDegrees(), 50.0 * driver.mouse_yaw_sensitivity, 0.05, "right mouse drag orbits yaw by sensitivity")
-	_check_close(cam.GetPitchDegrees(), 12.0 + 20.0 * driver.mouse_pitch_sensitivity, 0.05, "right mouse drag adjusts pitch by sensitivity")
+	_check_close(wrapf(cam.GetYawDegrees(), -180.0, 180.0), -50.0 * driver.mouse_yaw_sensitivity, 0.05, "right mouse drag orbits yaw rightward by sensitivity")
+	_check_close(cam.GetPitchDegrees(), 12.0 + 20.0 * driver.mouse_pitch_sensitivity, 0.05, "mouse drag adjusts pitch by sensitivity")
 	var dist_before_wheel := cam.GetTargetDistance()
 	_push_mouse_button(free_pos, MOUSE_BUTTON_WHEEL_UP, true)
 	_push_mouse_button(free_pos, MOUSE_BUTTON_WHEEL_UP, false)
@@ -811,7 +946,7 @@ func _test_input_and_touch() -> void:
 	_check(touch.get_camera_touch_indices().is_empty() and touch.get_button_touch_indices().is_empty(), "joystick touch not also camera/button")
 	var joy_x0 := player.global_position.x
 	await _wait_physics(24)
-	_check(player.global_position.x > joy_x0 + 0.07, "joystick right moves character camera-relative (+X at yaw 0, dx=%.3f)" % (player.global_position.x - joy_x0))
+	_check(player.global_position.x < joy_x0 - 0.07, "joystick right moves character screen-right (-X at yaw 0, dx=%.3f)" % (player.global_position.x - joy_x0))
 	_check(_action_log_contains(touch.get_action_log(), "action", "move"), "touch joystick logs Move command")
 
 	# Second finger on jump button while joystick remains captured.
@@ -835,6 +970,47 @@ func _test_input_and_touch() -> void:
 	await _wait_until(func() -> bool: return player.is_on_floor(), 150)
 	player.Stop()
 	await _wait_physics(8)
+
+	# Phase 2 regression: deadzone, response curve, release hysteresis and immediate stop.
+	await _reset_player()
+	cam.ResetCamera()
+	var dz_center := touch.get_joystick_center()
+	_push_touch(dz_center + Vector2(10, 0), 10, true)
+	await _wait_physics(2)
+	_check(touch.is_joystick_active() and touch.get_processed_stick_vector() == Vector2.ZERO, "stick inside radial deadzone produces zero movement intent")
+	var still_pos := player.global_position
+	await _wait_physics(8)
+	_check(player.global_position.distance_to(still_pos) < 0.02, "deadzone stick does not move character")
+	_push_drag(dz_center + Vector2(50, 0), 10, Vector2(40, 0))
+	await _wait_physics(1)
+	var shaped_expected := pow((50.0 / CharacterTouchControls.JOYSTICK_RADIUS - CharacterTouchControls.JOYSTICK_RELEASE_DEADZONE) / (1.0 - CharacterTouchControls.JOYSTICK_RELEASE_DEADZONE), CharacterTouchControls.JOYSTICK_RESPONSE_EXPONENT)
+	_check_close(touch.get_processed_stick_vector().length(), shaped_expected, 0.01, "stick response curve applies deadzone remap + exponent")
+	_check(touch.get_processed_stick_vector().length() > 0.0 and touch.get_processed_stick_vector().length() < 1.0, "stick response is progressive below full deflection")
+	await _wait_physics(14)
+	_check(player.get_horizontal_speed() > 0.05, "joystick acceleration reaches movement within a few frames")
+	_push_drag(dz_center + Vector2(12, 0), 10, Vector2(-38, 0))
+	await _wait_physics(1)
+	_check(touch.get_processed_stick_vector().length() > 0.0, "release hysteresis keeps small deflection engaged between 0.10 and 0.16")
+	_push_drag(dz_center + Vector2(8, 0), 10, Vector2(-4, 0))
+	await _wait_physics(1)
+	_check(touch.get_processed_stick_vector() == Vector2.ZERO, "pulling below release deadzone drops processed stick intent")
+	await _wait_physics(12)
+	_check(player.get_horizontal_speed() < 0.1, "deceleration stops character after stick enters release deadzone")
+	_push_touch(dz_center + Vector2(8, 0), 10, false)
+	await _wait_physics(2)
+	_check(not touch.is_joystick_active() and touch.get_joystick_vector() == Vector2.ZERO, "releasing low-deflection stick resets state")
+
+	# Touches on top bar/inspection bar UI never start camera/joystick gestures.
+	await _reset_player()
+	cam.ResetCamera()
+	var top_bar_center := (_ui_find("TopBar") as Control).get_global_rect().get_center()
+	var yaw_before_top := cam.GetYawDegrees()
+	_push_touch(top_bar_center, 11, true)
+	_push_drag(top_bar_center + Vector2(30, 0), 11, Vector2(30, 0))
+	_push_touch(top_bar_center + Vector2(30, 0), 11, false)
+	await _wait_physics(2)
+	_check(touch.get_camera_touch_indices().is_empty() and not touch.is_joystick_active() and touch.get_button_touch_indices().is_empty(), "top bar touch never starts gameplay gesture")
+	_check(cam.GetYawDegrees() == yaw_before_top, "top bar touch/drag does not orbit camera")
 
 	# Dash and run touch buttons.
 	_push_touch(dash_center, 2, true)
@@ -865,7 +1041,7 @@ func _test_input_and_touch() -> void:
 	_check(touch.get_camera_touch_indices().size() == 1 and touch.get_camera_touch_indices().has(4), "free touch captures camera drag index")
 	_push_drag(Vector2(480, 300), 4, Vector2(60, 0))
 	await _wait_physics(1)
-	_check_close(cam.GetYawDegrees(), 60.0 * touch.touch_yaw_sensitivity, 0.05, "touch drag orbits camera yaw")
+	_check_close(wrapf(cam.GetYawDegrees(), -180.0, 180.0), -60.0 * touch.touch_yaw_sensitivity, 0.05, "touch drag right orbits camera yaw rightward")
 	_check_close(cam.GetPitchDegrees(), 12.0, 0.01, "pure horizontal drag does not change pitch")
 	# Second camera finger enters pinch: first offset is captured without jump.
 	_push_touch(Vector2(680, 300), 5, true)
@@ -901,6 +1077,52 @@ func _test_input_and_touch() -> void:
 	await _wait_physics(2)
 	_check(touch.get_camera_touch_indices().is_empty() and not touch.is_joystick_active() and touch.get_button_touch_indices().is_empty(), "panel touches never start camera/joystick/button gestures")
 	_check(cam.GetYawDegrees() == yaw_before_ui and cam.GetTargetDistance() == dist_before_ui, "panel touches do not orbit or zoom camera")
+
+	# Tab/panel/hide changes and interruption cancel active touches atomically.
+	await _reset_player()
+	cam.SetYawDegrees(30.0)
+	_push_touch(joy_center + Vector2(70, 0), 12, true)
+	_push_touch(jump_center, 13, true)
+	_push_touch(Vector2(420, 300), 14, true)
+	await _wait_physics(4)
+	_check(touch.get_joystick_touch_id() == 12 and touch.get_button_touch_indices().has(13) and touch.get_camera_touch_indices().has(14), "three independent fingers own joystick, button and camera simultaneously")
+	ui.call("_show_tab", &"camera")
+	await _wait_physics(6)
+	_check(not touch.is_joystick_active() and touch.get_button_touch_indices().is_empty() and touch.get_camera_touch_indices().is_empty(), "changing panel tab cancels every tracked touch index")
+	_check(player.get_horizontal_speed() < 0.1, "changing panel tab stops active joystick movement")
+	_push_touch(joy_center + Vector2(70, 0), 12, false)
+	_push_touch(jump_center, 13, false)
+	_push_touch(Vector2(420, 300), 14, false)
+	await _wait_physics(2)
+	ui.call("_show_tab", &"movement")
+	_check(ui.get_active_tab() == &"movement", "movement tab restored after tab-switch cancellation test")
+	await _reset_player()
+	cam.ResetCamera()
+	_push_touch(joy_center + Vector2(70, 0), 15, true)
+	_push_touch(Vector2(420, 300), 16, true)
+	await _wait_physics(4)
+	ui.call("_on_hide_ui_pressed")
+	await _wait_physics(6)
+	_check(not touch.is_joystick_active() and touch.get_camera_touch_indices().is_empty() and player.get_horizontal_speed() < 0.1, "hiding UI cancels active joystick/camera and stops movement")
+	_push_touch(joy_center + Vector2(70, 0), 15, false)
+	_push_touch(Vector2(420, 300), 16, false)
+	ui.call("_set_ui_visible", true)
+	await _reset_player()
+	cam.ResetCamera()
+	_push_touch(joy_center + Vector2(70, 0), 17, true)
+	_push_touch(Vector2(420, 300), 18, true)
+	await _wait_physics(5)
+	_check(touch.is_joystick_active() and touch.get_camera_touch_indices().has(18), "joystick and camera active before OS focus loss")
+	# Simulate OS interruption/backgrounding notification path directly.
+	touch.notification(NOTIFICATION_APPLICATION_FOCUS_OUT)
+	await _wait_physics(12)
+	_check(not touch.is_joystick_active() and touch.get_button_touch_indices().is_empty() and touch.get_camera_touch_indices().is_empty(), "focus loss notification cancels all touch ownership")
+	_check(player.get_horizontal_speed() < 0.1, "focus loss interruption stops joystick movement")
+	_push_touch(joy_center + Vector2(70, 0), 17, false)
+	_push_touch(Vector2(420, 300), 18, false)
+	await _wait_physics(4)
+	await _reset_player()
+	cam.ResetCamera()
 
 	# Disabling controls releases all touch indices and stops active intent.
 	_push_touch(joy_center + Vector2(40, 0), 7, true)
@@ -1518,17 +1740,23 @@ func _test_performance() -> void:
 	_check(camera != null and is_equal_approx(camera.far, 150.0), "MEDIUM camera far clip 150 m")
 	_check(sun != null and sun.shadow_enabled and is_equal_approx(sun.directional_shadow_max_distance, 25.0), "MEDIUM sun shadows 25 m")
 	_check(rig.is_secondary_enabled() and not rig.is_foot_placement_enabled(), "MEDIUM secondary on, foot IK off")
-	_check(body_high != null and is_zero_approx(body_high.visibility_range_begin) and is_equal_approx(body_high.visibility_range_end, 5.0), "MEDIUM high-poly LOD ends at 5.0 m")
+	_check(body_high != null and is_zero_approx(body_high.visibility_range_begin) and is_equal_approx(body_high.visibility_range_end, 4.5), "MEDIUM high-poly LOD ends at 4.5 m")
+	_check(is_zero_approx(body_high.visibility_range_end_margin) if body_high != null else false, "MEDIUM high-poly LOD has zero end margin")
 	_check(body_low != null and is_equal_approx(body_low.visibility_range_begin, 4.5) and is_zero_approx(body_low.visibility_range_end), "MEDIUM low-poly LOD begins at 4.5 m")
+	_check(is_zero_approx(body_low.visibility_range_begin_margin) if body_low != null else false, "MEDIUM low-poly LOD has zero begin margin")
 	var accessory_meshes := app.get_accessory_meshes()
 	_check(accessory_meshes.size() == 10, "accessory meshes exist for tier LOD checks")
+	var medium_lod := perf.get_lod_scheme()
+	_check(is_equal_approx(float(medium_lod.get("high_end", 0.0)), 4.5) and is_equal_approx(float(medium_lod.get("low_begin", 0.0)), 4.5) and is_zero_approx(float(medium_lod.get("overlap", 1.0))), "MEDIUM LOD handoff has zero overlap")
 	for piece in accessory_meshes:
 		if piece.visibility_range_end > 0.0 and is_zero_approx(piece.visibility_range_begin):
-			_check_close(piece.visibility_range_end, 5.0, 0.001, "MEDIUM accessory high LOD ends at 5.0 m")
+			_check_close(piece.visibility_range_end, 4.5, 0.001, "MEDIUM accessory high LOD ends at 4.5 m")
+			_check(is_zero_approx(piece.visibility_range_end_margin), "MEDIUM accessory high LOD end margin zero")
 		else:
 			_check_close(piece.visibility_range_begin, 4.5, 0.001, "MEDIUM accessory low LOD begins at 4.5 m")
+			_check(is_zero_approx(piece.visibility_range_begin_margin), "MEDIUM accessory low LOD begin margin zero")
 	var medium_desc := perf.get_tier_description()
-	_check(medium_desc.contains("5.0") and medium_desc.contains("4.5") and medium_desc.contains("25") and medium_desc.contains("150"), "MEDIUM description documents authored ranges/shadows/far clip")
+	_check(medium_desc.contains("4.5") and medium_desc.contains("no overlap") and medium_desc.contains("25") and medium_desc.contains("150"), "MEDIUM description documents handoff/no-overlap/shadows/far clip")
 
 	# LOW battery-oriented tier.
 	var low_res := perf.SetTier(PerformanceManager.QualityTier.LOW)
@@ -1539,15 +1767,17 @@ func _test_performance() -> void:
 	_check(sun != null and not sun.shadow_enabled, "LOW sun shadows disabled")
 	_check(not rig.is_secondary_enabled() and not rig.is_foot_placement_enabled(), "LOW disables secondary motion and foot IK")
 	_check(rig.GetDebugChains().is_empty(), "LOW clears procedural chains")
-	_check(body_high != null and is_equal_approx(body_high.visibility_range_end, 2.5), "LOW high-poly LOD ends at 2.5 m")
+	_check(body_high != null and is_equal_approx(body_high.visibility_range_end, 2.2), "LOW high-poly LOD ends at 2.2 m")
 	_check(body_low != null and is_equal_approx(body_low.visibility_range_begin, 2.2), "LOW low-poly LOD begins at 2.2 m")
+	var low_lod := perf.get_lod_scheme()
+	_check(is_equal_approx(float(low_lod.get("high_end", 0.0)), 2.2) and is_equal_approx(float(low_lod.get("low_begin", 0.0)), 2.2) and is_zero_approx(float(low_lod.get("overlap", 1.0))), "LOW LOD handoff has zero overlap")
 	for piece in app.get_accessory_meshes():
 		if piece.visibility_range_end > 0.0 and is_zero_approx(piece.visibility_range_begin):
-			_check_close(piece.visibility_range_end, 2.5, 0.001, "LOW accessory high LOD ends at 2.5 m")
+			_check_close(piece.visibility_range_end, 2.2, 0.001, "LOW accessory high LOD ends at 2.2 m")
 		else:
 			_check_close(piece.visibility_range_begin, 2.2, 0.001, "LOW accessory low LOD begins at 2.2 m")
 	var low_desc := perf.get_tier_description()
-	_check(low_desc.contains("0.75x") and low_desc.contains("2.5") and low_desc.contains("shadows off") and low_desc.contains("80"), "LOW description documents render scale/LOD/shadow/clip")
+	_check(low_desc.contains("0.75x") and low_desc.contains("2.2") and low_desc.contains("no overlap") and low_desc.contains("shadows off") and low_desc.contains("80"), "LOW description documents render scale/handoff/shadow/clip")
 	# Secondary nodes really deactivated in LOW.
 	var any_secondary_active := false
 	for node in rig.get_secondary_nodes():
@@ -1563,15 +1793,17 @@ func _test_performance() -> void:
 	_check(camera != null and is_equal_approx(camera.far, 200.0), "HIGH camera far clip 200 m")
 	_check(sun != null and sun.shadow_enabled and is_equal_approx(sun.directional_shadow_max_distance, 45.0), "HIGH sun shadows 45 m")
 	_check(rig.is_secondary_enabled() and rig.is_foot_placement_enabled(), "HIGH enables secondary motion and foot IK")
-	_check(body_high != null and is_equal_approx(body_high.visibility_range_end, 7.5), "HIGH high-poly LOD ends at 7.5 m")
+	_check(body_high != null and is_equal_approx(body_high.visibility_range_end, 7.0), "HIGH high-poly LOD ends at 7.0 m")
 	_check(body_low != null and is_equal_approx(body_low.visibility_range_begin, 7.0), "HIGH low-poly LOD begins at 7.0 m")
+	var high_lod := perf.get_lod_scheme()
+	_check(is_equal_approx(float(high_lod.get("high_end", 0.0)), 7.0) and is_equal_approx(float(high_lod.get("low_begin", 0.0)), 7.0) and is_zero_approx(float(high_lod.get("overlap", 1.0))), "HIGH LOD handoff has zero overlap")
 	for piece in app.get_accessory_meshes():
 		if piece.visibility_range_end > 0.0 and is_zero_approx(piece.visibility_range_begin):
-			_check_close(piece.visibility_range_end, 7.5, 0.001, "HIGH accessory high LOD ends at 7.5 m")
+			_check_close(piece.visibility_range_end, 7.0, 0.001, "HIGH accessory high LOD ends at 7.0 m")
 		else:
 			_check_close(piece.visibility_range_begin, 7.0, 0.001, "HIGH accessory low LOD begins at 7.0 m")
 	var high_desc := perf.get_tier_description()
-	_check(high_desc.contains("7.5") and high_desc.contains("7.0") and high_desc.contains("200") and high_desc.contains("foot IK on"), "HIGH description documents extended LOD/shadows/far clip")
+	_check(high_desc.contains("7.0") and high_desc.contains("no overlap") and high_desc.contains("200") and high_desc.contains("foot placement on"), "HIGH description documents extended handoff/shadows/far clip")
 	# Auto foot placement may create foot chains while high tier runs on floor.
 	await _wait_physics(4)
 	if rig.is_foot_placement_enabled() and player.is_on_floor():
@@ -1650,6 +1882,13 @@ func _test_ui_and_debug() -> void:
 	var panel := ui.get_panel()
 	var show_button := _ui_find("ButtonShowUI") as Button
 	_check(ui_root != null and top_bar != null and panel != null and show_button != null, "UI root, top bar, main panel and show button exist")
+	var expected_tabs: Array[StringName] = [&"movement", &"camera", &"body_pose", &"customize", &"graphics", &"diagnostics"]
+	_check(Array(CharacterPlaygroundUI.TAB_IDS) == Array(expected_tabs), "UI exposes the six mobile-first categories in order")
+	for expected_pair in [[&"movement", "Movement"], [&"camera", "Camera"], [&"body_pose", "Body & Pose"], [&"customize", "Customize"], [&"graphics", "Graphics"], [&"diagnostics", "Diagnostics"]]:
+		var category_button := _ui_find("Tab_%s" % String(expected_pair[0])) as Button
+		_check(category_button != null and category_button.text == String(expected_pair[1]), "category tab '%s' uses understandable label '%s'" % [String(expected_pair[0]), String(expected_pair[1])])
+	var safe_de_reset := _ui_find("ButtonSafeReset") as Button
+	_check(safe_de_reset != null and safe_de_reset.text == "Reset Character", "top bar reset uses 'Reset Character' label")
 	_check(ui_root != null and ui_root.get_global_rect().size.x >= 100.0 and ui_root.get_global_rect().size.y >= 100.0, "UI root fills a usable layout rect")
 	_check(panel != null and panel.get_global_rect().size.x >= 300.0 and panel.get_global_rect().size.y >= 150.0, "main panel has touch-friendly dimensions")
 	_check(top_bar != null and top_bar.get_global_rect().size.x > 600.0, "top bar spans available width")
@@ -1660,10 +1899,10 @@ func _test_ui_and_debug() -> void:
 	var tab_status_labels := {
 		&"movement": "MovementStatus",
 		&"camera": "CameraStatus",
-		&"pose": "PoseStatus",
-		&"appearance": "AppearanceStatus",
-		&"performance": "PerformanceStats",
-		&"debug": "DebugStatus",
+		&"body_pose": "PoseSummary",
+		&"customize": "CustomizeSummary",
+		&"graphics": "PerformanceDesc",
+		&"diagnostics": "DebugStatus",
 	}
 	for tab in CharacterPlaygroundUI.TAB_IDS:
 		var tab_name := String(tab)
@@ -1683,7 +1922,7 @@ func _test_ui_and_debug() -> void:
 	await _guard_frames(1)
 	_press_ui("Tab_movement", "refresh movement tab")
 	var movement_status := _ui_find("MovementStatus") as Label
-	_check(movement_status != null and movement_status.text.contains("State:") and movement_status.text.contains("caps:"), "Movement status label reports live state and capability flags")
+	_check(movement_status != null and movement_status.text.contains("State:") and movement_status.text.contains("Permissions:") and movement_status.text.contains("Speed:"), "Movement status label reports live state and walking permissions")
 	for capability in ["can_move", "can_jump", "can_dash", "can_move_to", "can_follow"]:
 		var cap_check := _ui_find("Cap_%s" % capability) as CheckButton
 		_check(cap_check != null and cap_check.button_pressed, "capability checkbox '%s' exists and defaults on" % capability)
@@ -1749,7 +1988,7 @@ func _test_ui_and_debug() -> void:
 	var base_pitch := cam.GetPitchDegrees()
 	var base_distance := cam.GetTargetDistance()
 	var camera_status := _ui_find("CameraStatus") as Label
-	_check(camera_status != null and camera_status.text.contains("Yaw") and camera_status.text.contains("pitch limits"), "Camera status label reports yaw/pitch/distance and limits")
+	_check(camera_status != null and camera_status.text.contains("Orbit angle") and camera_status.text.contains("Tilt limits"), "Camera status label reports yaw/pitch/distance and limits")
 	_press_ui("ButtonCameraPreset_front", "front camera preset")
 	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"camera_preset", "camera preset button applies preset")
 	_check_close(cam.GetYawDegrees(), 180.0, 0.01, "front preset sets camera yaw 180")
@@ -1773,20 +2012,36 @@ func _test_ui_and_debug() -> void:
 	_check_close(cam.GetYawDegrees(), base_yaw, 0.01, "camera reset restores baseline yaw")
 	_check_close(cam.GetPitchDegrees(), base_pitch, 0.01, "camera reset restores baseline pitch")
 	_check_close(cam.GetTargetDistance(), base_distance, 0.001, "camera reset restores baseline distance")
+	_set_ui_slider("CameraSliderYaw", 77.0, "yaw slider for per-control reset")
+	_set_ui_slider("CameraSliderPitch", -10.0, "pitch slider for per-control reset")
+	_set_ui_slider("CameraSliderDistance", 5.0, "distance slider for per-control reset")
+	_check(_ui_find("ButtonCameraResetYaw") is Button and _ui_find("ButtonCameraResetPitch") is Button and _ui_find("ButtonCameraResetDistance") is Button, "camera sliders have visible reset buttons")
+	_press_ui("ButtonCameraResetYaw", "reset camera yaw slider")
+	_check_close(cam.GetYawDegrees(), base_yaw, 0.01, "yaw reset button restores default yaw")
+	_press_ui("ButtonCameraResetPitch", "reset camera pitch slider")
+	_check_close(cam.GetPitchDegrees(), base_pitch, 0.01, "pitch reset button restores default pitch")
+	_press_ui("ButtonCameraResetDistance", "reset camera distance slider")
+	_check_close(cam.GetTargetDistance(), base_distance, 0.001, "distance reset button restores default distance")
 
 	# Pose tab controls.
 	await _reset_player()
 	rig.ResetPose()
 	await _guard_frames(1)
-	_press_ui("Tab_pose", "pose tab")
+	_press_ui("Tab_body_pose", "body and pose tab")
+	var pose_summary := _ui_find("PoseSummary") as Label
+	_check(pose_summary != null and pose_summary.text.contains("Selected joint") and pose_summary.text.contains("Automatic Foot Placement") and pose_summary.text.contains("Hair & Body Physics"), "Body & Pose summary uses understandable labels")
 	var pose_status := _ui_find("PoseStatus") as Label
-	_check(pose_status != null and pose_status.text.contains("Joint 'Head'") and pose_status.text.contains("Final guards: 2"), "Pose status reports selected joint, IK, guards and clamps")
+	_check(pose_status != null and pose_status.text.contains("Joint 'Head'") and pose_status.text.contains("Final guards: 2"), "Raw pose diagnostics report selected joint, IK, guards and clamps")
 	_check((_ui_find("JointOption") as OptionButton) != null, "joint selector exists")
 	for axis_slider in ["JointAxisX", "JointAxisY", "JointAxisZ"]:
 		_check(_ui_find(axis_slider) is HSlider, "joint axis slider '%s' exists" % axis_slider)
 	for pose_button in ["ButtonApplyJointPose", "ButtonClearJointPose", "ButtonQuickHead", "ButtonQuickKnee", "ButtonQuickElbow", "ButtonLookAtOrb", "ButtonAimHeadOrb", "ButtonAutoLook", "ButtonReachLeft", "ButtonReachRightFar", "ButtonReleaseArms", "ButtonFootTargetLeft", "ButtonReleaseFeet", "ButtonResetPose"]:
 		_check(_ui_find(pose_button) is Button, "pose/IK control '%s' exists" % pose_button)
 	_check(_ui_find("PoseSecondaryCheck") is CheckButton and _ui_find("PoseFootPlacementCheck") is CheckButton, "pose secondary and foot-placement checkboxes exist")
+	_check((_ui_find("ButtonFootTargetLeft") as Button).text == "Raise Left Foot" and (_ui_find("ButtonReleaseFeet") as Button).text == "Reset Feet", "foot IK buttons use plain-language labels")
+	_check((_ui_find("PoseFootPlacementCheck") as CheckButton).text == "Automatic Foot Placement" and (_ui_find("PoseSecondaryCheck") as CheckButton).text == "Hair & Body Physics", "foot placement and secondary motion use plain-language labels")
+	for joint_reset in ["ButtonJointResetX", "ButtonJointResetY", "ButtonJointResetZ"]:
+		_check(_ui_find(joint_reset) is Button, "joint axis reset button '%s' exists" % joint_reset)
 
 	_press_ui("ButtonQuickHead", "Head 120 deg quick pose")
 	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.CLAMPED, &"joint_limit", "Quick head pose clamps beyond limits")
@@ -1850,12 +2105,19 @@ func _test_ui_and_debug() -> void:
 	await _reset_player(true)
 	app.ResetAppearance()
 	await _guard_frames(1)
-	_press_ui("Tab_appearance", "appearance tab")
+	_press_ui("Tab_customize", "customize tab")
+	var customize_summary := _ui_find("CustomizeSummary") as Label
+	_check(customize_summary != null and customize_summary.text.contains("Look:") and customize_summary.text.contains("Accessory:"), "Customize summary reports look and accessory in plain language")
 	var appearance_status := _ui_find("AppearanceStatus") as Label
 	var asset_info := _ui_find("AppearanceAssetInfo") as Label
 	_check(appearance_status != null and appearance_status.text.contains("Preset:") and appearance_status.text.contains("state schema v1"), "Appearance status reports preset/params/tints/schema")
 	_check(asset_info != null and not asset_info.text.is_empty(), "Appearance asset info explains authored slots/accessory state")
 	_check(_ui_find("ButtonPreset_test_styled") is Button and _ui_find("ButtonPreset_default") is Button and _ui_find("ButtonAppearanceReset") is Button, "appearance preset/reset buttons exist")
+	_check(_ui_find("ButtonPreset_default") is Button and (_ui_find("ButtonPreset_default") as Button).text == "Default Look" and (_ui_find("ButtonPreset_test_styled") as Button).text == "Styled Test Look", "preset buttons use understandable names")
+	var body_slot_option := _ui_find("SlotOption_body") as OptionButton
+	_check(body_slot_option != null and body_slot_option.disabled and body_slot_option.tooltip_text.contains("fixed"), "authored fixed outfit slot is shown as unavailable with explanation")
+	for body_reset_name in ["ButtonBodyReset_height", "ButtonBodyReset_limb_length", "ButtonBodyReset_body_width", "ButtonBodyReset_head_size", "ButtonMorphReset"]:
+		_check(_ui_find(body_reset_name) is Button, "body slider reset control '%s' exists" % body_reset_name)
 	for slot_name in app.get_slots():
 		var option := _ui_find("SlotOption_%s" % String(slot_name)) as OptionButton
 		_check(option != null and option.item_count >= 1, "equipment slot option '%s' populated" % String(slot_name))
@@ -1901,7 +2163,9 @@ func _test_ui_and_debug() -> void:
 	_set_ui_slider("BodyParam_height", 1.10, "height body slider")
 	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"parameter_set", "body slider updates height parameter")
 	_check(is_equal_approx(float(app.get_body_parameters()["height"]), 1.10), "height slider value stored")
-	_set_ui_slider("BodyParam_height", 1.0, "restore height body slider")
+	_press_ui("ButtonBodyReset_height", "reset height body slider")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"parameter_set", "height slider reset restores default")
+	_check(is_equal_approx(float(app.get_body_parameters()["height"]), 1.0), "height parameter restored by reset button")
 	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"parameter_set", "height slider restores default")
 	_check(is_equal_approx(float(app.get_body_parameters()["height"]), 1.0), "height parameter restored to 1.0")
 
@@ -1909,9 +2173,9 @@ func _test_ui_and_debug() -> void:
 	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"morph_set", "morph slider sets manual facial morph")
 	_check(is_equal_approx(float(app.get_morphs().get("Mounth_Smile", 0.0)), 0.5), "morph slider weight stored for selected morph")
 	_check(appearance_status.text.contains("active morphs 1 / 34"), "Appearance status reports active/total morphs")
-	_set_ui_slider("MorphSlider", 0.0, "clear morph weight")
-	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"morph_set", "morph slider zero clears manual morph")
-	_check(app.get_morphs().is_empty(), "zero morph weight removed from active morphs")
+	_press_ui("ButtonMorphReset", "reset morph strength")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"morph_set", "morph reset button clears manual morph")
+	_check(app.get_morphs().is_empty(), "morph reset button removed active morph")
 
 	# Save/load through UI using the default save path, with backup/restore around the test.
 	_restore_default_save()
@@ -1946,14 +2210,17 @@ func _test_ui_and_debug() -> void:
 	app.Equip(&"accessory", &"test_ribbon_crimson")
 	await _wait_process(2)
 	perf.sample_now()
-	_press_ui("Tab_performance", "performance tab")
+	_press_ui("Tab_graphics", "graphics tab")
 	var perf_desc := _ui_find("PerformanceDesc") as Label
 	var perf_stats := _ui_find("PerformanceStats") as Label
-	_check(perf_desc != null and perf_desc.text.contains("Current tier: Medium") and perf_desc.text.contains("1.0x") and perf_desc.text.contains("5.0 m"), "Performance tab describes active tier and all tier behaviors")
-	_check(perf_stats != null and perf_stats.text.contains("Tier:") and perf_stats.text.contains("FPS (host)"), "Performance stats label renders host telemetry")
+	var graphics_summary := _ui_find("GraphicsSummary") as Label
+	_check(perf_desc != null and perf_desc.text.contains("Detail level: Balanced") and perf_desc.text.contains("1.0x") and perf_desc.text.contains("4.5 m") and perf_desc.text.contains("no overlap"), "Graphics tab describes active detail level and non-overlapping handoff")
+	_check(graphics_summary != null and graphics_summary.text.contains("Balanced") and graphics_summary.text.contains("Accessories shown"), "Graphics summary reports current detail level and feature state")
+	_check(perf_stats != null and perf_stats.text.contains("Tier:") and perf_stats.text.contains("FPS (host)"), "Raw performance stats label renders host telemetry")
 	for perf_button in ["ButtonTierLow", "ButtonTierMedium", "ButtonTierHigh", "ButtonSampleStats"]:
-		_check(_ui_find(perf_button) is Button, "performance control '%s' exists" % perf_button)
-	_check(_ui_find("PerfShowAccessoriesCheck") is CheckButton and _ui_find("PerfSecondaryCheck") is CheckButton and _ui_find("PerfFootCheck") is CheckButton, "performance checkboxes exist")
+		_check(_ui_find(perf_button) is Button, "graphics control '%s' exists" % perf_button)
+	_check(_ui_find("PerfShowAccessoriesCheck") is CheckButton and _ui_find("PerfSecondaryCheck") is CheckButton and _ui_find("PerfFootCheck") is CheckButton, "graphics checkboxes exist")
+	_check(_ui_find("TabContent_diagnostics").is_ancestor_of(perf_stats), "raw performance stats live inside Diagnostics tab")
 
 	_press_ui("ButtonTierLow", "Low tier")
 	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"tier_applied", "Low tier button applies LOW tier")
@@ -2004,9 +2271,16 @@ func _test_ui_and_debug() -> void:
 	rig.ResetPose()
 	rig.ClearLookAt()
 	await _guard_frames(1)
-	_press_ui("Tab_debug", "debug tab")
+	_press_ui("Tab_diagnostics", "diagnostics tab")
 	var debug_status := _ui_find("DebugStatus") as Label
 	var debug_rejected := _ui_find("DebugRejected") as Label
+	var render_status := _ui_find("RenderStatus") as Label
+	_check(render_status != null and render_status.text.contains("Cloth double-sided override: true") and render_status.text.contains("overlap 0.0 m"), "Diagnostics reports cloth override and zero LOD overlap")
+	for raw_name in ["PoseStatus", "AppearanceStatus", "PerformanceStats", "DebugStatus", "DebugRejected", "RenderStatus"]:
+		var raw_label := _ui_find(raw_name) as Label
+		_check(raw_label != null and _ui_find("TabContent_diagnostics").is_ancestor_of(raw_label), "raw label '%s' is isolated inside Diagnostics" % raw_name)
+	_check(_ui_find("TechnicalNotes") is Label and _ui_find("TabContent_diagnostics").is_ancestor_of(_ui_find("TechnicalNotes")), "technical root-cause explanations live under Diagnostics")
+	_check(not _ui_find("TabContent_movement").is_ancestor_of(pose_status) and not _ui_find("TabContent_camera").is_ancestor_of(perf_stats), "raw technical output is not shown on frequent gameplay tabs")
 	_check(debug_status != null and debug_status.text.contains("State:") and debug_status.text.contains("Rig: guards 2"), "Debug status reports state, rig guards and fallbacks")
 	_check(debug_status.text.contains("Climb: unsupported"), "Debug status explicitly documents unsupported Climb")
 	_check(debug_rejected != null and not debug_rejected.text.is_empty(), "Debug rejected log label is populated")
@@ -2020,8 +2294,8 @@ func _test_ui_and_debug() -> void:
 	var rejected_result := player.Move(Vector3.ZERO)
 	_expect(rejected_result, CharacterCommandResult.Status.BLOCKED, &"invalid_direction", "UI rejected-command setup command returns blocked")
 	_check(ui.get_banner_text().contains("blocked:invalid_direction"), "command signal updates banner with rejected reason")
-	_press_ui("Tab_debug", "refresh debug tab")
-	_check(debug_rejected.text.contains("blocked:invalid_direction"), "Debug rejected label records blocked command with stable reason code")
+	_press_ui("Tab_diagnostics", "refresh diagnostics tab")
+	_check(debug_rejected.text.contains("blocked:invalid_direction"), "Diagnostics rejected label records blocked command with stable reason code")
 
 	_set_ui_check("DebugOverlayCheck", true, "toggle overlay on")
 	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"debug_overlay", "Debug overlay checkbox enables overlay")
@@ -2066,13 +2340,169 @@ func _test_ui_and_debug() -> void:
 	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"safe_reset", "Debug Safe reset reports safe_reset")
 	await _wait_physics(6)
 	_check(player.global_position.distance_to(world.get_spawn_position()) < 0.3, "Debug Safe reset returns character to spawn")
-	_press_ui("Tab_debug", "refresh debug tab after resets")
-	_check(debug_rejected.text.contains("blocked:invalid_direction"), "Debug rejected history persists across safe reset")
+	_press_ui("Tab_diagnostics", "refresh diagnostics tab after resets")
+	_check(debug_rejected.text.contains("blocked:invalid_direction"), "Diagnostics rejected history persists across safe reset")
 	_set_ui_check("DebugOverlayCheck", false, "toggle overlay off")
 	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"debug_overlay", "Debug overlay checkbox disables overlay")
 	_check(not overlay.is_debug_enabled(), "overlay disabled again")
 	var disabled_again := overlay.get_overlay_snapshot()
 	_check(disabled_again.get("enabled") == false and int(disabled_again.get("chain_lines", -1)) == 0, "overlay snapshot clears after disable")
+
+	# Phase 2: collapsible sections, panel collapse and 48dp touch targets.
+	_press_ui("Tab_body_pose", "body pose tab before section tests")
+	var required_sections := ["movement_actions", "movement_permissions", "movement_stations", "camera_presets", "camera_orbit", "pose_quick", "pose_joint", "pose_gaze", "pose_arms", "pose_feet", "customize_presets", "customize_outfit", "customize_colors", "customize_body", "customize_face", "customize_save", "customize_details", "graphics_detail", "graphics_options", "diagnostics_tools", "diagnostics_raw", "diagnostics_rejected", "diagnostics_notes"]
+	for section_id in required_sections:
+		_check(ui.get_section_ids().has(section_id), "UI has grouped section '%s'" % section_id)
+	_check(ui.is_section_expanded("pose_joint"), "pose joint section starts expanded")
+	var joint_section_header := _ui_find("Section_pose_joint") as Button
+	var joint_section_content := _ui_find("SectionContent_pose_joint") as Control
+	_check(joint_section_header != null and joint_section_header.custom_minimum_size.y >= 48.0 and joint_section_header.text.begins_with("▾"), "section header is a 48px touch target with expanded indicator")
+	joint_section_header.button_pressed = false
+	joint_section_header.toggled.emit(false)
+	_check(not ui.is_section_expanded("pose_joint") and joint_section_content != null and not joint_section_content.visible and joint_section_header.text.begins_with("▸"), "pressing section header collapses its content and updates indicator")
+	joint_section_header.button_pressed = true
+	joint_section_header.toggled.emit(true)
+	_check(ui.is_section_expanded("pose_joint") and joint_section_content != null and joint_section_content.visible, "pressing section header expands its content again")
+	ui.call("set_section_expanded", "diagnostics_raw", false)
+	_check(not ui.is_section_expanded("diagnostics_raw") and not (_ui_find("SectionContent_diagnostics_raw") as Control).visible, "long raw diagnostics can be collapsed completely")
+	ui.call("set_section_expanded", "diagnostics_raw", true)
+
+	ui.call("_set_ui_visible", true)
+	await _wait_process(2)
+	var collapse_panel_rect := ui.get_panel().get_global_rect()
+	_press_ui("ButtonCollapsePanel", "collapse controls panel")
+	await _wait_process(1)
+	var expand_panel_button := _ui_find("ButtonExpandPanel") as Button
+	_check(ui.is_panel_collapsed() and not ui.get_panel().visible and expand_panel_button != null and expand_panel_button.visible, "Close collapses the whole controls panel while keeping top bar available")
+	_check(top_bar.visible and _ui_find("ButtonSafeReset") != null and ui.is_ui_visible(), "top bar and Reset Character stay reachable when panel is collapsed")
+	_check(not ui.is_screen_point_blocked(collapse_panel_rect.get_center()), "collapsed panel no longer blocks touches over gameplay area")
+	_check(not ui.is_screen_point_blocked(touch.get_joystick_center()) and not ui.is_screen_point_blocked(touch.get_button_center(&"jump")), "gameplay touch controls remain accessible with panel collapsed")
+	_press_ui("ButtonExpandPanel", "reopen controls panel")
+	await _wait_process(1)
+	_check(not ui.is_panel_collapsed() and ui.get_panel().visible and expand_panel_button != null and not expand_panel_button.visible, "Open Controls restores panel and hides expand button")
+
+	ui.call("_set_ui_visible", true)
+	await _wait_process(2)
+	var interactive_controls: Array = []
+	_collect_ui_controls(ui.get_root(), interactive_controls)
+	var small_targets: Array[String] = []
+	var target_count := 0
+	for control in interactive_controls:
+		var ctrl := control as Control
+		if ctrl == null:
+			continue
+		target_count += 1
+		if ctrl.custom_minimum_size.y < 48.0:
+			small_targets.append("%s(%.0f)" % [String(ctrl.name), ctrl.custom_minimum_size.y])
+	_check(target_count >= 60, "interactive controls across all tabs inspected for touch target sizing (%d)" % target_count)
+	_check(small_targets.is_empty(), "all buttons/checks/sliders/selectors across all tabs have >=48px touch targets (%s)" % ", ".join(small_targets))
+	_check((_ui_find("ButtonMoveToForward") as Button).text == "Walk Forward 2.5 m" and (_ui_find("ButtonMoveToOrb") as Button).text == "Walk to Marker" and (_ui_find("ButtonLookAtOrb") as Button).text == "Look at Marker" and (_ui_find("ButtonFaceCamera") as Button).text == "Face Camera Direction", "frequent commands use plain-language labels")
+
+	# Phase 2: clean inspection mode, station hiding, background/lighting and zoom.
+	ui.call("_set_ui_visible", true)
+	if ui.is_panel_collapsed():
+		_press_ui("ButtonExpandPanel", "expand before inspection")
+	await _reset_player()
+	cam.SetYawDegrees(45.0)
+	cam.SetDistance(5.2)
+	var stage_node := world.get_node_or_null("InspectionStage") as MeshInstance3D
+	var stage_ring_node := world.get_node_or_null("InspectionStageRing") as MeshInstance3D
+	_check(stage_node != null and stage_ring_node != null and not stage_node.visible and not stage_ring_node.visible, "inspection stage hidden during normal arena play")
+	var arena_bg := world.get_environment().background_color
+	var arena_sun := world.get_sun().light_energy
+	var arena_fill := world.get_fill_light().light_energy
+	var stations_before := world.get_station_nodes()
+	_push_touch(touch.get_joystick_center() + Vector2(70, 0), 19, true)
+	await _wait_physics(4)
+	_check(touch.is_joystick_active(), "joystick active before entering inspection")
+	_press_ui("ButtonInspect", "enter inspection")
+	await _wait_process(2)
+	await _wait_physics(4)
+	_check(playground.is_inspection_mode() and world.is_inspection_mode(), "Inspect activates clean inspection mode")
+	_check(not touch.is_joystick_active() and touch.get_camera_touch_indices().is_empty() and touch.get_button_touch_indices().is_empty(), "entering inspection cancels tracked touch state")
+	_check(player.get_horizontal_speed() < 0.1, "entering inspection stops movement")
+	_check(player.global_position.distance_to(world.get_spawn_position()) < 0.3, "inspection teleports character to clean spawn point")
+	_check_close(cam.GetTargetDistance(), 2.8, 0.01, "inspection camera resets to 2.8 m")
+	_check_close(cam.GetPitchDegrees(), 8.0, 0.01, "inspection camera resets to 8 deg pitch")
+	_check(stage_node.visible and stage_ring_node.visible, "clean studio stage and ring visible in inspection mode")
+	var stations_hidden := true
+	for station_node in stations_before:
+		if station_node.visible:
+			stations_hidden = false
+	_check(stations_hidden, "arena station pads and signs hidden in inspection mode")
+	_check(world.get_environment().background_color != arena_bg and world.get_sun().light_energy != arena_sun and world.get_fill_light().light_energy != arena_fill, "inspection changes studio background and lighting contrast")
+	_check((_ui_find("ButtonInspect") as Button).text == "Exit Inspect" and ui.is_panel_collapsed(), "inspection collapses panel and updates Inspect button")
+	var inspection_bar := _ui_find("InspectionBar") as Control
+	_check(inspection_bar != null and inspection_bar.visible, "inspection zoom/exit bar is visible")
+	var top_rect_after_inspect := top_bar.get_global_rect()
+	_check(inspection_bar.get_global_rect().position.y >= top_rect_after_inspect.end.y, "inspection bar does not overlap top bar")
+	_check(ui.is_screen_point_blocked(inspection_bar.get_global_rect().get_center()), "inspection bar reports blocked touch region")
+	var yaw_before_inspect_ui := cam.GetYawDegrees()
+	var inspect_bar_center := inspection_bar.get_global_rect().get_center()
+	_push_touch(inspect_bar_center, 20, true)
+	_push_drag(inspect_bar_center + Vector2(20, 0), 20, Vector2(20, 0))
+	_push_touch(inspect_bar_center + Vector2(20, 0), 20, false)
+	await _wait_physics(2)
+	_check(touch.get_camera_touch_indices().is_empty() and not touch.is_joystick_active() and cam.GetYawDegrees() == yaw_before_inspect_ui, "touching inspection bar never starts camera or joystick gestures")
+	var inspect_dist_before := cam.GetTargetDistance()
+	_press_ui("ButtonInspectZoomIn", "inspection zoom in")
+	_check(cam.GetTargetDistance() < inspect_dist_before, "inspection Zoom + brings orbit camera closer")
+	var zoom_label := _ui_find("InspectionZoomLabel") as Label
+	_check(zoom_label != null and zoom_label.text.contains("%.2f" % cam.GetTargetDistance()), "inspection zoom label shows current view distance")
+	_press_ui("ButtonInspectZoomOut", "inspection zoom out")
+	_check_close(cam.GetTargetDistance(), inspect_dist_before, 0.02, "inspection Zoom - restores view distance")
+	_press_ui("ButtonInspectExit", "exit inspection")
+	await _wait_process(2)
+	await _wait_physics(2)
+	_check(not playground.is_inspection_mode() and not world.is_inspection_mode(), "Exit Inspect leaves clean inspection mode")
+	_check(not ui.is_panel_collapsed() and ui.get_panel().visible and not inspection_bar.visible, "exiting inspection restores controls panel and hides inspection bar")
+	_check(world.get_environment().background_color == arena_bg and is_equal_approx(world.get_sun().light_energy, arena_sun) and is_equal_approx(world.get_fill_light().light_energy, arena_fill), "exiting inspection restores arena background and lighting")
+	_check(not stage_node.visible and not stage_ring_node.visible, "inspection stage hidden again after exit")
+	var stations_restored := true
+	for station_node in stations_before:
+		if not station_node.visible:
+			stations_restored = false
+	_check(stations_restored, "arena stations restored after exiting inspection")
+	_push_touch(touch.get_joystick_center(), 19, false)
+	ui.call("_show_tab", &"movement")
+	ui.call("_set_ui_visible", true)
+	await _reset_player()
+	await _wait_process(2)
+
+	# Phase 2: responsive layout math across landscape resolutions, aspect ratios and safe-area insets.
+	var layout_sizes: Array[Vector2] = [Vector2(800, 480), Vector2(1024, 600), Vector2(1152, 648), Vector2(1280, 720), Vector2(1600, 720), Vector2(1680, 720), Vector2(2048, 1536)]
+	var layout_failures := 0
+	for screen_size in layout_sizes:
+		var safe_rects: Array[Rect2] = [Rect2(Vector2.ZERO, screen_size), Rect2(Vector2(36, 0), Vector2(screen_size.x - 72, screen_size.y))]
+		for safe_rect in safe_rects:
+			var touch_layout := CharacterTouchControls.compute_layout(screen_size, safe_rect)
+			var computed := CharacterPlaygroundUI.compute_layout(screen_size, safe_rect, touch_layout)
+			var top_r: Rect2 = computed.get("top_bar", Rect2())
+			var panel_r: Rect2 = computed.get("panel", Rect2())
+			var show_r: Rect2 = computed.get("show_button", Rect2())
+			var inspect_r: Rect2 = computed.get("inspection_bar", Rect2())
+			var jump_c: Vector2 = touch_layout.get("jump_center", Vector2.ZERO)
+			var joy_c: Vector2 = touch_layout.get("joystick_center", Vector2.ZERO)
+			var btn_r := float(touch_layout.get("button_radius", 0.0))
+			var joy_hit := float(touch_layout.get("joystick_hit_radius", 0.0))
+			var joy_left := joy_c.x - joy_hit
+			var joy_right := joy_c.x + joy_hit
+			var joy_bottom := joy_c.y + joy_hit
+			var safe_ok := top_r.position.x >= safe_rect.position.x and top_r.position.y >= safe_rect.position.y and top_r.end.x <= safe_rect.end.x and panel_r.position.x >= safe_rect.position.x and panel_r.end.x <= safe_rect.end.x and panel_r.position.y >= top_r.end.y and panel_r.end.y <= safe_rect.end.y and show_r.end.x <= safe_rect.end.x and show_r.position.y >= safe_rect.position.y and inspect_r.position.y >= top_r.end.y and inspect_r.end.x <= safe_rect.end.x
+			var touch_ok := panel_r.end.y <= jump_c.y - btn_r - 12.0 and panel_r.position.x > joy_right + 8.0 and joy_left >= safe_rect.position.x and joy_bottom <= safe_rect.end.y and jump_c.x + btn_r <= safe_rect.end.x and jump_c.x - btn_r > joy_right
+			var size_ok := panel_r.size.x >= 300.0 and panel_r.size.y >= 150.0 and top_r.size.y >= 60.0 and show_r.size.y >= 48.0 and inspect_r.size.y >= 60.0
+			if not (safe_ok and touch_ok and size_ok):
+				layout_failures += 1
+				print("  LAYOUT FAIL %s safe=%s top=%s panel=%s jump=%s joy=%s" % [str(screen_size), str(safe_rect), str(top_r), str(panel_r), str(jump_c), str(joy_c)])
+	_check(layout_failures == 0, "responsive layout stays inside safe area, avoids gameplay controls and keeps readable panel across 7 resolutions/aspects x 2 insets (%d failures)" % layout_failures)
+	var layout_1680: Dictionary = CharacterPlaygroundUI.compute_layout(Vector2(1680, 720), Rect2(0, 0, 1680, 720), CharacterTouchControls.compute_layout(Vector2(1680, 720), Rect2(0, 0, 1680, 720)))
+	_check(bool(layout_1680.get("top_title_visible", false)), "wide landscape top bar shows title")
+	var layout_800: Dictionary = CharacterPlaygroundUI.compute_layout(Vector2(800, 480), Rect2(0, 0, 800, 480), CharacterTouchControls.compute_layout(Vector2(800, 480), Rect2(0, 0, 800, 480)))
+	_check(not bool(layout_800.get("top_title_visible", true)), "compact landscape hides wide title to keep controls roomy")
+	var converted_safe := MobileLayout.normalize_safe_rect(Vector2(1152, 648), Vector2(2304, 1296), Rect2i(72, 0, 2160, 1296), Vector2i(0, 0))
+	_check(is_equal_approx(converted_safe.position.x, 36.0) and converted_safe.end.x <= 1152.0 and converted_safe.size.x > 1000.0, "physical notch safe-area pixels convert to logical UI coordinates")
+	var fallback_safe := MobileLayout.normalize_safe_rect(Vector2(1280, 720), Vector2.ZERO, Rect2i(), Vector2i.ZERO)
+	_check(fallback_safe == Rect2(0, 0, 1280, 720), "invalid safe-area data falls back to full viewport")
 
 	# Hide UI / show UI and touch blocker behavior.
 	ui.call("_set_ui_visible", true)
@@ -2096,7 +2526,7 @@ func _test_ui_and_debug() -> void:
 	_check(touch.get_camera_touch_indices().has(9), "touch on former panel area starts camera drag when UI hidden")
 	_push_drag(panel_center + Vector2(40, 0), 9, Vector2(40, 0))
 	await _wait_physics(1)
-	_check_close(cam.GetYawDegrees(), yaw_before_hidden_drag + 40.0 * touch.touch_yaw_sensitivity, 0.15, "hidden-UI panel-area drag orbits camera")
+	_check_close(wrapf(cam.GetYawDegrees(), -180.0, 180.0), wrapf(yaw_before_hidden_drag, -180.0, 180.0) - 40.0 * touch.touch_yaw_sensitivity, 0.15, "hidden-UI panel-area drag orbits camera rightward")
 	_push_touch(panel_center + Vector2(40, 0), 9, false)
 	await _wait_physics(1)
 	_check(touch.get_camera_touch_indices().is_empty(), "hidden-UI panel-area drag releases cleanly")

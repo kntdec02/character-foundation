@@ -2,7 +2,8 @@
 
 Audit date: 2026-12-25. Upstream baseline: `83fefee` (`v1.0.1`, `main`).
 Working branch: `feature/character-foundation`. The clone was clean before work
-started; no user changes were present.
+started; no user changes were present. Phase 2 device-playtest corrections are
+recorded in §6.7; §6.6's Phase 1 CI numbers remain historical evidence.
 
 ## 1. Engine and repository baseline
 
@@ -212,7 +213,7 @@ though no Configura code or assets are copied.
 | Look-at/eyes | Implemented | `LookAtModifier3D`s + group scan |
 | Blink/expressions | Implemented | `FaceAnimator` + 34 shapes |
 | Hair/secondary physics | Implemented | WiggleBone nodes, `SpringBoneFringe`, `EyeJitterModifier` |
-| LOD | Implemented via visibility range | high-poly ends at 5 m, low-poly begins at 4.5 m |
+| LOD | Implemented via visibility range; runtime tiers override ranges | authored handoff 5.0/4.5 m; Phase 2 runtime handoffs equal, non-overlapping, zero margins: MEDIUM 4.5/4.5 m, LOW 2.2/2.2 m, HIGH 7.0/7.0 m |
 | Joint guardrails / IK | Missing | no limits, no procedural IK beyond built-in look-at |
 | Appearance/equipment | Missing | meshes/materials fixed in imported scene |
 | Save/load | Missing | none |
@@ -301,36 +302,50 @@ additive manual morph layer, while the new runtime lives under
   `preset_test_styled.json`; default save path is
   `user://rosalie_appearance.json`.
 - Performance tiers are runtime-only:
-  - LOW: 0.75x 3D scale, LOD end/begin 2.5/2.2 m, sun shadows off, camera far
-    80 m, secondary motion and foot IK off.
-  - MEDIUM: 1.0x, authored 5.0/4.5 m LOD, 25 m sun shadows, far 150 m,
-    secondary motion on, foot IK off.
-  - HIGH: 1.0x, 7.5/7.0 m LOD, 45 m sun shadows, far 200 m, secondary motion
-    and foot IK on.
+  - LOW: 0.75x 3D scale, LOD high end/low begin 2.2/2.2 m (zero overlap, zero
+    margins), sun shadows off, camera far 80 m, secondary motion and foot IK
+    off.
+  - MEDIUM: 1.0x, LOD high end/low begin 4.5/4.5 m (zero overlap, zero
+    margins), 25 m sun shadows, far 150 m, secondary motion on, foot IK off.
+  - HIGH: 1.0x, LOD high end/low begin 7.0/7.0 m (zero overlap, zero margins),
+    45 m sun shadows, far 200 m, secondary motion and foot IK on.
   Tier changes also re-apply LOD ranges and visibility to generated
-  accessories. Secondary toggling covers SpringBone, EyeJitter and WiggleBone
+  accessories; `get_lod_scheme()` exposes `high_end`, `low_begin` and `overlap`
+  for regression checks. Secondary toggling covers SpringBone, EyeJitter and WiggleBone
   modifiers on both skeletons.
 
 ### 6.3 Playground and tooling (actual)
 
-- `scenes/character_playground.tscn` composes a procedural 25-child arena:
+- `scenes/character_playground.tscn` composes a procedural 34-child arena:
   floor and perimeter walls (±9 m), an obstacle wall panel at
   `(2.75, 0.9, 4.0)` size `3.5 x 1.8 x 0.36`, an 8.3-degree ramp at
   `x=-4.5` rising to a platform top near y=0.643, a restricted `Area3D` at
   `(4.2, 0.8, -2.0)` on physics layer 2 with size `2 x 1.6 x 2`, the look
-  target orb at `(1.4, 1.45, 2.4)` and corner/floor decor. There are no
-  built-in 30/55-degree ramps or stairs; the movement suite adds and removes a
-  temporary 55-degree test slope on free floor space to verify the slope limit.
-- Touch-sized UI tabs: Movement (commands, capability toggles), Camera
-  (presets/reset/zoom/yaw/pitch/distance), Pose (joint sliders/quick clamps,
-  look-at, reach/foot IK, secondary/foot toggles), Appearance (presets, slots,
-  validation/unequip, tints, body sliders, actual morphs, JSON save/load),
-  Performance (tiers, visibility/secondary/foot toggles, host telemetry
-  sampling) and Debug (overlay toggle, status, rejected command log, resets).
-  Top bar has Safe reset and Hide/Show UI.
+  target orb at `(1.4, 1.45, 2.4)`, corner/floor decor, six labelled stations
+  (`Station_Movement`, `Station_Slopes`, `Station_Obstacles`,
+  `Station_Camera`, `Station_Posing`, `Station_Appearance` with pads, rings
+  and signed labels), improved fill/ambient lighting and background contrast,
+  plus a hidden-by-default clean `InspectionStage`/`InspectionStageRing`.
+  There are no built-in 30/55-degree ramps or stairs; the movement suite adds
+  and removes a temporary 55-degree test slope on free floor space to verify
+  the slope limit.
+- Phase 2 mobile-first UI: six categories — Movement, Camera, Body & Pose,
+  Customize, Graphics, Diagnostics — with grouped expandable sections,
+  friendly labels (`Automatic Foot Placement`, `Hair & Body Physics`,
+  `Raise Left Foot`, `Reset Feet`, `Reset Character`, `Reset Look`,
+  `Reset View`, etc.), visible values and reset buttons, unavailable fixed
+  outfit slots shown disabled with explanation, and raw technical output/
+  rejected histories/notes confined to Diagnostics. The right-hand drawer
+  fully collapses via `Close` (leaving the top bar and an `Open Controls`
+  button); `Inspect` enters the clean stage and shows `InspectionBar` with
+  zoom/exit controls; every button/check/slider/selector has a >=48 px touch
+  target. Shared safe-area layout uses `MobileLayout` and pure testable
+  `CharacterTouchControls.compute_layout` / `CharacterPlaygroundUI.compute_layout`.
 - Debug overlay is a toggleable Control on CanvasLayer 8 (not a separate
   editor-only build); it projects skeleton points/lines, capsule wireframe,
-  active IK targets and HUD text, and gameplay code never depends on it.
+  active IK/HUD data and is toggled from Diagnostics. Gameplay code never
+  depends on it. Sliders/panels/dropdowns consume GUI touches; the HUD blocker
+  regions include top bar, open panel, inspection bar and show-UI button.
 - Temporary diagnostic probe scripts created during investigation were removed.
   Remaining audit tools are `tools/inspect_character.gd`,
   `tools/inspect_motion.gd` and `tools/api_probe.gd`.
@@ -342,9 +357,9 @@ Run with Godot `4.7.2.stable.official.ed1daf0bf` using the glibc loader wrapper
 
 | Command | Result |
 | --- | --- |
-| `godot --headless --path . --script res://tests/test_character_foundation.gd` | Exit 0; **PASS: 1166 checks, 0 failures**. Covers scene/authored assets, movement/jump/dash/MoveTo/obstacles/restricted zones/slopes/capabilities, camera, keyboard/mouse/gamepad/touch isolation, rig guardrails/IK/look-at/body scales/secondary/reset, appearance registry/tints/params/morphs/presets/save-load/failure cleanup, performance tiers/LOD/visibility/telemetry, every UI tab/control/overlay snapshot/hidden-UI touch blocking, and cleanup/restoration. Nine completion sentinels guard against a script error silently skipping a section. |
+| `godot --headless --path . --script res://tests/test_character_foundation.gd` | Phase 2: Exit 0; **PASS: 1405 checks, 0 failures**. Extends the Phase 1 suite (then 1,166 checks) with screen-relative joystick cardinal/diagonal movement at camera yaw 0/90/180/270°, orbit idle-stability, deadzone/release hysteresis/response curve, touch ownership + simultaneous gestures + tab/hide/focus-loss cancellation, UI touch blocking, cloth double-sided override/26 surfaces/next-pass/parameter copying/authored-source preservation, zero-overlap LOD ranges, stations/lighting/inspection mode, collapsible sections/panel, friendly labels, 48 px targets, diagnostics isolation, and responsive layout across 7 resolutions/aspects × 2 safe-area insets. Nine completion sentinels remain. |
 | `godot --headless --path . --script res://tests/smoke_player.gd` | Exit 0; player scene loads all components, 2 guards/2 skeletons, Idle playing, default appearance, MEDIUM tier stats. |
-| `godot --headless --path . --script res://tests/smoke_playground.gd` | Exit 0; playground loads player/UI/overlay, 25 world children, panel layout, default state; overlay starts disabled. |
+| `godot --headless --path . --script res://tests/smoke_playground.gd` | Exit 0; playground loads player/UI/overlay, 34 world children, panel layout, default state; overlay starts disabled. |
 | `godot --headless --path . --quit-after 120 res://scenes/demo.tscn` | Exit 0; legacy demo scene runs without script errors. |
 | `godot --headless --editor --path . --quit` | Exit 0; import/editor startup clean (only host fontconfig warnings). |
 
@@ -356,13 +371,17 @@ Android performance evidence.
 
 ### 6.5 Remaining limitations / unverified items
 
-- **Physical Android/GPU/device verification remains unavailable.**
-  GitHub-hosted CI now exports and statically verifies the ARM64 debug APK
-  (§6.6). This host and the CI runner still have no physical Android device or
-  rendered GPU window, so real-device launch, touch feel, actual
-  Mobile/Vulkan shader compilation/output, live IK/ribbon visuals, launcher
-  icon rendering, thermal behaviour and real FPS/draw-call/memory measurements
-  remain unverified and are not claimed. The local host itself also still
+- **Physical Android/GPU/device verification has only first-playtest
+  evidence.** One physical Android playtest of the Phase 1 APK established
+  that the app launches and renders the playground, and exposed movement/camera
+  mapping, cloth-backface, touch-state and mobile-UI defects. GitHub-hosted CI
+  exports and statically verifies the ARM64 debug APK; this host and the CI
+  runner have no physical Android device or rendered GPU window. Therefore
+  Phase 2 visual cloth output under Mobile/Vulkan, touch feel/deadzone tuning,
+  live IK/ribbon visuals, multi-resolution device layout, launcher icon
+  rendering, thermal behaviour and real FPS/draw-call/memory measurements
+  remain unconfirmed until a second physical playtest; they are not claimed
+  fixed from automated checks alone. The local host itself also still
   lacks Java/JDK, Gradle, adb, Android SDK, export templates and a GPU/display;
   its local Android export probe reaches only the expected missing-toolchain
   errors.
@@ -478,3 +497,73 @@ Android performance evidence.
      tier and both LOD distances; record device model, Android version and GPU.
   7. Verify rotation/resume and backgrounding; test with a second touch layout/
      resolution and confirm no touch controls overlap critical UI.
+
+
+### 6.7 Phase 2 — Physical Android playtest corrections (2026-12-25)
+
+The first physical device playtest of the Phase 1 APK established launch/
+rendering of the playground and identified four defect groups. Phase 2 keeps
+the Phase 1 architecture and authored assets intact and applies the following
+corrections:
+
+- **Movement/camera mapping:** `OrbitCameraRig.GetRight()` now returns
+  `forward x up` (`(-cos yaw, 0, sin yaw)`), so `right * x + forward * (-y)`
+  maps stick up/down to camera ground-projected forward/back and left/right to
+  screen-relative sides; mouse/gamepad/touch horizontal look input is negated
+  so rightward input turns the view right while `Orbit()` keeps additive yaw
+  semantics. Idle rig facing is never written by camera orbit. Default pitch
+  limits are `[-20°, 65°]`, near clip `0.08 m`, collision sphere radius `0.26 m`,
+  margin `0.16 m`; below `0.8 m` actual spring distance the visual rig hides
+  to avoid clipped interior views. Tests cover all four yaws, eight cardinal/
+  diagonal inputs, actual movement drift, mouse/gamepad/touch signs, orbit
+  idle stability and collision hide/restore.
+- **Rendering root cause and fix:** authored open cloth shells use
+  `Cloth_Material.tres` overriding the GLB's double-sided flag with
+  `cell_shader.gdshader` (`cull_back`) plus an outline next pass
+  (`cull_front`), exposing dark interior/backfaces from inside/rear views.
+  `CharacterRig` now runtime-overrides only the 26 cloth surfaces across both
+  LODs with a derived `scripts/character/shaders/character_double_sided_cell.gdshader`
+  (`cull_disabled`), copying all shader parameters, textures, render priority
+  and the outline `next_pass`; authored GLB, `.tres` materials and both
+  original shaders are byte-for-byte untouched and regression-tested. The
+  earlier LOD overlap (`4.5–5.0 m`) is removed with equal handoff distances
+  and zero margins: MEDIUM `4.5/4.5 m`, LOW `2.2/2.2 m`, HIGH `7.0/7.0 m`,
+  including generated accessories. This is automated/static proof of state
+  and shader configuration, not visual confirmation on device.
+- **Touch/interaction:** `CharacterTouchControls` tracks joystick, camera and
+  button touch indices independently with 48 dp+ Run/Dash/Jump targets,
+  safe-area layout and a full-screen camera drag area; the radial stick uses
+  deadzone `0.16`, release hysteresis `0.10`, response exponent `1.25`,
+  acceleration `16.0`/deceleration `22.0`, and immediate `Stop()` on release/
+  cancel. Visible top bar, panel and inspection bar consume touches; tab
+  changes, collapse/hide/inspection, focus loss/backgrounding, resize/
+  orientation and disabling controls cancel all tracked touches atomically so
+  no joystick/action remains stuck. Simultaneous stick + camera + button
+  gestures and top-bar/inspection-bar isolation are covered by tests.
+- **Mobile-first UI/UX:** the playground uses six grouped categories
+  (Movement, Camera, Body & Pose, Customize, Graphics, Diagnostics) with
+  collapsible sections, visible slider values and per-control reset buttons,
+  friendly action labels, disabled fixed-slot explanation, `Reset Character`
+  and other direct reversible resets without confirmation prompts, and raw
+  status/diagnostics isolated to Diagnostics. The panel is fully closable via
+  `Close`/`Open Controls`; safe-area-aware layout is computed from logical
+  pixels and tested at 800×480, 1024×600, 1152×648, 1280×720, 1600×720,
+  1680×720 and 2048×1536 with both full-screen and 36 px cutout insets,
+  asserting no control/panel overlap and retained gameplay controls.
+- **Playground:** six labelled stations, brighter fill/background contrast,
+  and a clean `Inspect` mode that hides stations/features, displays a studio
+  stage/ring, teleports to spawn, resets orbit camera to 2.8 m/8° pitch, and
+  exposes independent zoom/exit controls; exiting restores the arena/panel.
+
+Automated verification on this host after these changes: foundation suite
+**PASS: 1,405 checks, 0 failures** with 9/9 sentinels, `smoke_player` PASS,
+`smoke_playground` PASS (34 world children, panel layout), `verify_project.py`
+PASS, and local import clean. GitHub Actions workflow now requires the exact
+1,405-check count alongside the 9/9 section sentinels and clean-error log check.
+
+**Verification boundary:** these are headless API/state/math/logic checks.
+Mobile/Vulkan visual output, actual touch ergonomics and multi-resolution
+device rendering require the Phase 2 physical Android retest checklist in
+`README.md`; until that second device playtest passes, the device-level visual/
+touch/layout defects are not claimed resolved. Phase 2 CI run/APK artifact
+details are recorded after the workflow completes.

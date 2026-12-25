@@ -24,11 +24,14 @@ const TIER_LABELS: Array[String] = ["Low", "Medium", "High"]
 @export var camera_rig_path: NodePath = ^"../CameraRig"
 @export var appearance_path: NodePath = ^"../Appearance"
 @export var stats_sample_interval: float = 0.25
-@export var base_high_lod_end: float = 5.0
+## LOD handoff distances are deliberately equal (zero overlap). Rendering
+## high and low meshes at the same time in an overlap window caused co-located
+## geometry z-fighting/cloth shimmering; every tier now switches cleanly.
+@export var base_high_lod_end: float = 4.5
 @export var base_low_lod_begin: float = 4.5
-@export var low_tier_high_lod_end: float = 2.5
+@export var low_tier_high_lod_end: float = 2.2
 @export var low_tier_low_lod_begin: float = 2.2
-@export var high_tier_high_lod_end: float = 7.5
+@export var high_tier_high_lod_end: float = 7.0
 @export var high_tier_low_lod_begin: float = 7.0
 
 var _tier: int = QualityTier.MEDIUM
@@ -130,11 +133,11 @@ func get_tier_name() -> StringName:
 func get_tier_description() -> String:
 	match _tier:
 		QualityTier.LOW:
-			return "0.75x render scale, LOD switches at 2.5 m / 2.2 m, sun shadows off, camera far 80 m, secondary motion and foot IK off."
+			return "0.75x render scale, detail handoff at 2.2 m (no overlap), sun shadows off, camera far 80 m, hair & body physics and foot placement off."
 		QualityTier.HIGH:
-			return "1.0x render scale, LOD switches at 7.5 m / 7.0 m, long sun shadows, camera far 200 m, secondary motion and foot IK on."
+			return "1.0x render scale, detail handoff at 7.0 m (no overlap), long sun shadows, camera far 200 m, hair & body physics and foot placement on."
 		_:
-			return "1.0x render scale, authored LOD switches at 5.0 m / 4.5 m, 25 m sun shadows, camera far 150 m, secondary motion on, foot IK off."
+			return "1.0x render scale, detail handoff at 4.5 m (no overlap), 25 m sun shadows, camera far 150 m, hair & body physics on, foot placement off."
 
 
 func _collect_original_ranges() -> void:
@@ -184,8 +187,10 @@ func _apply_lod_ranges() -> void:
 		var orig: Vector2 = _original_ranges[mi]
 		if orig.y > 0.0 and is_zero_approx(orig.x):
 			mi.visibility_range_end = high_end
+			mi.visibility_range_end_margin = 0.0
 		elif orig.x > 0.0 and is_zero_approx(orig.y):
 			mi.visibility_range_begin = low_begin
+			mi.visibility_range_begin_margin = 0.0
 	# Accessories are not present at first launch; apply the active LOD scheme
 	# to any generated ribbon pieces too (they follow the same high/low scheme).
 	if _rig != null and _rig.get_visuals() != null:
@@ -195,8 +200,10 @@ func _apply_lod_ranges() -> void:
 			var mi := node as MeshInstance3D
 			if mi.visibility_range_end > 0.0 and is_zero_approx(mi.visibility_range_begin):
 				mi.visibility_range_end = high_end
+				mi.visibility_range_end_margin = 0.0
 			elif mi.visibility_range_begin > 0.0 and is_zero_approx(mi.visibility_range_end):
 				mi.visibility_range_begin = low_begin
+				mi.visibility_range_begin_margin = 0.0
 
 
 func _apply_shadows() -> void:
@@ -259,6 +266,19 @@ func SetAccessoriesVisible(visible: bool) -> CharacterCommandResult:
 
 func are_accessories_visible() -> bool:
 	return _accessories_visible
+
+
+func get_lod_scheme() -> Dictionary:
+	var high_end := base_high_lod_end
+	var low_begin := base_low_lod_begin
+	match _tier:
+		QualityTier.LOW:
+			high_end = low_tier_high_lod_end
+			low_begin = low_tier_low_lod_begin
+		QualityTier.HIGH:
+			high_end = high_tier_high_lod_end
+			low_begin = high_tier_low_lod_begin
+	return {"high_end": high_end, "low_begin": low_begin, "overlap": maxf(0.0, high_end - low_begin)}
 
 
 func _apply_accessories_visibility() -> void:

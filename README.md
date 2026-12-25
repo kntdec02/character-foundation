@@ -12,8 +12,11 @@ and controller.
 > `scenes/character_playground.tscn`, adds the validated character foundation
 > described below: run/jump/dash movement with documented animation fallbacks,
 > independent camera, touch controls, rig guardrails/IK, modular appearance,
-> performance tiers and automated tests. Combat and authored run/jump/dash/
-> landing clips are still not included.
+> performance tiers and automated tests. Phase 2 mobile playtest corrections
+> are implemented and covered by automated/static checks; a second physical
+> Android playtest is still required to confirm the visual, touch and layout
+> results on a device. Combat and authored run/jump/dash/landing clips are
+> still not included.
 
 ---
 
@@ -35,32 +38,58 @@ manual morph layer in `scripts/FaceAnimator.gd`.
   `PerformanceManager`, `LocomotionAnimator`, desktop/gamepad
   `CharacterInputDriver` and multitouch `CharacterTouchControls`.
 - **Playground (default scene)** — `scenes/character_playground.tscn` includes
-  a procedural test arena, obstacle wall, ramp/platform, restricted zone,
-  look target, touch-first UI tabs (Movement, Camera, Pose, Appearance,
-  Performance, Debug) and a toggleable debug overlay.
+  a procedural test arena with labelled movement, slopes, obstacles, camera,
+  posing and appearance stations, obstacle wall, ramp/platform, restricted
+  zone, look target, improved background/lighting contrast, a touch-first
+  collapsible control drawer with six categories (Movement, Camera,
+  Body & Pose, Customize, Graphics, Diagnostics), a clean Inspection mode
+  with independent zoom/orbit and exit controls, and a toggleable debug
+  overlay kept out of normal gameplay tabs.
 - **Movement and camera** — camera-relative walk/run/stop, jump, dash, facing,
   bounded straight-line `MoveTo` and optional `Follow`; typed
   `accepted`/`clamped`/`blocked`/`unsupported` results with stable reasons;
   independent 360-degree orbit, clamped smooth zoom and camera collision.
-  Validation rejects non-finite input and respects walls, slopes, restricted
-  zones and capability flags. `Climb` is explicitly unsupported.
-- **Touch controls** — left virtual stick, drag-to-orbit camera, two-finger
-  pinch zoom and Jump/Dash/Run buttons with isolated touch indices. Visible
-  UI blocks new gestures while tracked gestures continue. Touch runs
-  independently of keyboard/mouse/gamepad input.
+  Joystick input is screen-relative: up/down move along the camera's
+  ground-projected forward/back direction, left/right follow screen right/left,
+  and diagonals combine them (regression-tested at camera yaw 0/90/180/270°).
+  Rightward mouse/gamepad/touch look input turns the view right; camera orbit
+  never rotates an idle character. Pitch is clamped to `[-20°, 65°]`, near
+  clip is `0.08 m`, the spring-arm collision sphere is `0.26 m` with `0.16 m`
+  margin, and the visual rig hides if collision pulls the camera below
+  `0.8 m` to avoid showing clipped interior geometry. Validation rejects
+  non-finite input and respects walls, slopes, restricted zones and capability
+  flags. `Climb` is explicitly unsupported.
+- **Touch controls** — safe-area-aware left virtual stick, drag-to-orbit
+  camera, two-finger pinch zoom and 48dp+ Jump/Dash/Run buttons with isolated
+  touch indices. The stick uses radial deadzone `0.16`, release hysteresis
+  `0.10`, response exponent `1.25`, and smoothed acceleration/deceleration
+  (`16`/`22`) with immediate stop on release/cancel. Visible top bar, panel
+  and inspection bar consume touches so UI gestures never start movement or
+  camera orbit; tab/panel/hide/inspection changes, focus loss/backgrounding,
+  orientation or viewport resize cancel active touch ownership atomically
+  instead of leaving stuck movement or action state. Touch runs independently
+  of keyboard/mouse/gamepad input and supports simultaneous stick + camera +
+  action fingers.
 - **Rig and appearance** — preserved look-at, eyes, blinking, expressions and
   hair physics across both LODs; final-pose joint guardrails, hinged reach/foot
   IK, reset/set-pose APIs; seven appearance slots, validated body parameters,
   material tints, actual facial morphs, versioned JSON presets/save-load.
+  Runtime-only rendering corrections use a derived `cull_disabled` cloth shader
+  for the 26 authored open cloth surfaces across both LODs (copied shader
+  parameters/render priority and preserved outline `next_pass`) so dark
+  backface interiors no longer appear from inside/back views; the authored GLB,
+  `.tres` material resources and original shaders remain unchanged.
   Accessory swapping is real (`none`, `test_ribbon_crimson`,
   `test_ribbon_azure`); the fused authored body/face/hair/outfits are required
   non-replaceable defaults because no alternate authored art exists.
-- **Performance tiers** — runtime-only LOW/MEDIUM/HIGH render scale, LOD
-  ranges, shadows, far clip, accessory visibility and secondary/foot IK
-  toggles, with telemetry.
+- **Performance tiers** — runtime-only LOW/MEDIUM/HIGH render scale, shadows,
+  far clip, accessory visibility and secondary/foot IK toggles, with telemetry.
+  LOD handoffs use equal ranges with zero margins and no overlap: LOW high/low
+  `2.2/2.2 m`, MEDIUM `4.5/4.5 m`, HIGH `7.0/7.0 m`, eliminating the previous
+  `4.5–5.0 m` co-located high/low overlap.
 - **Documentation and tests** — see `docs/character-audit.md` and
   `docs/character-plan.md`; the automated suite is
-  `tests/test_character_foundation.gd` (1,166 checks) plus player/playground
+  `tests/test_character_foundation.gd` (1,405 checks) plus player/playground
   smoke tests. Assets and provenance are documented there; Configura was
   assessed remotely and not vendored. The primitive test ribbons are original
   MIT-licensed project assets.
@@ -69,10 +98,15 @@ manual morph layer in `scripts/FaceAnimator.gd`.
   SDK platform 36/build-tools 36.1.0. It performs headless editor import, runs
   `tests/test_character_foundation.gd`, `tests/smoke_player.gd`,
   `tests/smoke_playground.gd` and the legacy `scenes/demo.tscn` smoke run,
-  checks logs for runtime errors and completion sentinels, builds a signed
-  debug APK, validates its signature/manifest/ARM64 payload, and uploads the
+  checks logs for runtime errors and completion sentinels (including the exact
+  1,405-check count), builds a signed debug
+  APK, validates its signature/manifest/ARM64 payload, and uploads the
   `test-reports` and `rosalie-character-foundation-android-debug` artifacts.
-  Manual runs are available through `workflow_dispatch`.
+  Manual runs are available through `workflow_dispatch`. Persistent debug
+  signing across CI runs is supported through encrypted repository secrets
+  (`ANDROID_DEBUG_KEYSTORE_BASE64`, `ANDROID_DEBUG_KEYSTORE_PASSWORD`,
+  optional `ANDROID_DEBUG_KEY_ALIAS`); when unset, CI generates an ephemeral
+  debug keystore. No keystore or password is committed.
 
 ### Android build
 
@@ -95,28 +129,38 @@ manual morph layer in `scripts/FaceAnimator.gd`.
   in `docs/character-audit.md`.
 - **Export path:** `build/android/rosalie-character-foundation-arm64-debug.apk`
   (ignored by Git; use the workflow artifact).
-- **CI artifact (first green run, commit `cee9e57`):** [workflow run
-  51780797760](https://github.com/kntdec02/character-foundation/actions/runs/51780797760)
-  uploaded `rosalie-character-foundation-android-debug`
-  ([artifact](https://github.com/kntdec02/character-foundation/actions/runs/51780797760/artifacts/17846399677),
-  zip 48,668,451 bytes, expires 2027-01-24) containing
-  `rosalie-character-foundation-arm64-debug.apk` (**49,518,733 bytes /
-  47.22 MiB**, SHA-256
-  `04fef02e4fbac13a829cd0c15aab05587ba478df7c1b7dd508003c20862d2b92`)
-  plus the `test-reports` artifact. GitHub artifact downloads require a
-  signed-in account and expire; re-run the workflow (`workflow_dispatch`) to
-  regenerate. See `docs/character-audit.md` §6.6 for verified CI checks,
-  signature details and the physical-device checklist.
+- **CI artifacts:** each successful workflow run uploads
+  `rosalie-character-foundation-android-debug` containing
+  `rosalie-character-foundation-arm64-debug.apk` plus the `test-reports`
+  artifact. The latest Phase 2 run, APK size/SHA-256 and artifact links are
+  recorded in `docs/character-audit.md` §6.7. GitHub artifact downloads require
+  a signed-in account and expire; re-run the workflow (`workflow_dispatch`) to
+  regenerate.
+- **Persistent debug signing (optional secrets):** an authorized repository
+  administrator can store an encrypted debug keystore identity in the three
+  Actions secrets above. Generate the debug keystore outside the repository
+  with a strong store password and the standard debug DN
+  `cn=Godot, ou=Godot Engine, o=Stichting Godot, c=NL` (so `CN=Godot` passes
+  APK verification), base64-encode it to the secret, and keep a secure offline
+  backup. Secret values are never printed by CI or committed. Until those
+  secrets are configured, each CI run generates an ephemeral debug keystore,
+  so APK SHA-256/signature identity is not persistent between runs. Debug
+  signing is for side-load testing only, not Play Store release signing.
 
 ### Known limitations
 
 - No run/jump/dash/landing animation clips exist upstream; `Walk` with faster
   bounded playback and `Idle` are explicit fallbacks. No assets were invented.
-- No physical Android device or rendered GPU window has tested the build yet
-  (CI builds and statically verifies the APK headlessly). Visual quality, live
-  IK appearance, touch feel, launcher/themed-icon behavior, real FPS/draw
-  calls/memory/thermal behavior and Mobile/Vulkan shader behavior require
-  device confirmation; CI `aapt2` also reports the prebuilt template's missing
+- A first physical Android playtest confirmed the APK launches and renders
+  the playground, and exposed movement/camera direction mapping, cloth
+  backface rendering, touch reliability/state cancellation and mobile UI
+  density defects. Phase 2 corrections are implemented and verified by
+  headless automated tests and static CI export checks, but **no second
+  physical device playtest has confirmed them yet**. Visual cloth rendering
+  under Mobile/Vulkan, touch feel/deadzone tuning, live IK appearance,
+  launcher/themed-icon behavior, real FPS/draw calls/memory/thermal behavior
+  and multi-resolution device layout still require the Phase 2 physical retest
+  checklist below; CI `aapt2` also reports the prebuilt template's missing
   `themed_icon` resource as a non-fatal warning.
 - Authored body, face, hair and outfit pieces are fused; only accessories
   truly swap. Body parameters are bounded shared-skeleton scaling, not body
@@ -129,9 +173,14 @@ The desktop driver uses `WASD`/arrow-independent actions, `Shift` for run,
 `Space` for jump, `Q` for dash, `R` for camera reset, `C` for camera preset
 cycle, `F3` for debug overlay, right-mouse drag for orbit and mouse wheel for
 zoom; gamepad sticks/buttons mirror these actions. On touchscreens, use the
-left stick to move, drag elsewhere to orbit, pinch to zoom, and the right-side
-Jump, Dash and Run buttons. The playground tabs expose the scripted APIs as
-well.
+left stick to move relative to the camera (up walks away from the camera,
+right walks screen-right), drag empty space to orbit, pinch to zoom, and use
+the right-side Jump, Dash and Run buttons. `Close` collapses the whole control
+drawer; `Open Controls` reopens it from the top bar. `Inspect` enters the clean
+studio stage with its own zoom/exit bar, and `Reset Character` restores the
+default gameplay state without confirmation prompts. The six playground
+categories expose the scripted APIs with friendly labels; raw diagnostics stay
+under Diagnostics.
 
 ---
 
@@ -140,7 +189,9 @@ well.
 - Stylized anime 3D character with **two custom shaders** and hand-authored materials.
 - **Walking locomotion set**: Idle, Walk_Start, Walk, Walk_Stop_Left, Walk_Stop_Right.
 - **Footstep audio** synced to walk animations.
-- **Two LOD levels** with automatic switching at 5 m.
+- **Two LOD levels** with automatic switching (upstream default 5 m; the
+  runtime performance tiers override this with non-overlapping handoffs at
+  4.5 m MEDIUM, 2.2 m LOW and 7.0 m HIGH).
 - **Procedural hair physics** via the bundled [WiggleBone](https://github.com/AdamKormos/WiggleBone) addon.
 - **Head and eye look-at** targeting, configurable by angle and range.
 - **Procedural facial expressions** and **blinking** driven by blend shapes.
@@ -374,7 +425,10 @@ Runs after the look-at modifiers, so it layers on top of them.
 - **Expressions:** edit the `patterns` dictionary on the `FaceAnimator` node.
   Shape names must match the mesh's blend shapes.
 - **Hair physics:** configure the WiggleBone nodes inside `rosalie_blackwood.tscn`.
-- **LOD:** adjust the threshold in the import settings of `Rosalie Blackwood.glb`.
+- **LOD:** adjust the threshold in the import settings of `Rosalie Blackwood.glb`,
+  or use the runtime performance tiers; Phase 2 overrides handoffs at runtime
+  (`4.5/4.5 m` MEDIUM, `2.2/2.2 m` LOW, `7.0/7.0 m` HIGH) with zero margins so
+  high/low meshes never overlap.
 
 ---
 
@@ -399,3 +453,48 @@ distributed under the license in the root `LICENSE` file.
 
 ### 1.0.0
 - Initial release.
+
+
+---
+
+## Phase 2 Physical Android Retest Checklist
+
+Automated headless checks cannot validate GPU output or finger feel. After
+installing the Phase 2 CI artifact on an ARM64 Android 10+ device, verify:
+
+1. **Install/launch:** APK installs and launches into the playground; check
+   logcat for Godot/Vulkan/shader errors before judging visuals.
+2. **Joystick mapping:** at the starting camera yaw, stick up moves the
+   character away from the camera, down toward it, left/right screen-left/right;
+   orbit the camera ~90°/180°/270° and repeat all four directions plus
+   diagonals. Camera orbit must not turn an idle character.
+3. **Stick feel/state:** small touches inside the deadzone do nothing; tiny
+   drift after engagement releases cleanly; releasing, backgrounding,
+   rotating the device, changing tabs or hiding UI never leaves the character
+   walking or stuck.
+4. **Touch/UI isolation:** taps/drags on the top bar, open panel controls,
+   Open Controls and the Inspection bar never move the character or orbit the
+   camera; joystick + camera + Jump/Dash/Run work simultaneously with
+   multi-touch; slider/dropdown/toggle/scroll interactions feel natural and
+   targets are comfortable (~48dp).
+5. **Rendering fix:** orbit around and view the open cloth coat/cape/skirt
+   shells from front, side, back, below and inside angles; dark or missing
+   cloth interiors should be gone while outlines, textures and colors match
+   the authored look; walk through the 4.5 m LOD transition and check no
+   doubled/flickering geometry; test LOW/MEDIUM/HIGH Graphics detail.
+6. **Mobile layout:** test landscape on at least two aspect ratios/resolutions
+   (including a notched/cutout device): character stays visible/central, no
+   panel/control overlap, safe areas respected, every category usable,
+   `Close` fully clears the gameplay view, `Open Controls` returns.
+7. **Inspect mode:** `Inspect` hides stations, shows clean stage, resets view
+   and offers zoom/exit; exit restores arena/controls without stuck touches.
+8. **Playground readability:** identify all six labelled stations and confirm
+   background/lighting contrast is readable; check every category label,
+   friendly wording, visible slider values/reset buttons and Diagnostics-only
+   raw output.
+9. **Camera:** low/high pitch stops at limits, no wall clipping/awkward
+   inside-geometry view, zoom feels smooth, wheel/pinch work, reset buttons
+   restore defaults.
+10. **Performance/diagnostics:** sample real FPS/draw calls/memory/thermal
+    behavior per tier; record device model, Android version, GPU/resolution,
+    pass/fail per item and screenshots/logcat for any remaining defect.

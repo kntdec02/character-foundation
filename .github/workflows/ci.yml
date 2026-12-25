@@ -122,6 +122,13 @@ jobs:
           ls -l "$SDK_ROOT/build-tools/${ANDROID_BUILD_TOOLS}/apksigner" | tee -a build/ci-logs/android-sdk.log
 
       - name: Configure Godot Android toolchain and debug keystore
+        env:
+          # Optional persistent debug signing identity. When these repository
+          # secrets are configured, every CI run signs with the same debug
+          # certificate; otherwise an ephemeral CI debug keystore is generated.
+          PERSISTENT_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
+          PERSISTENT_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_DEBUG_KEYSTORE_PASSWORD }}
+          PERSISTENT_KEY_ALIAS: ${{ secrets.ANDROID_DEBUG_KEY_ALIAS }}
         run: |
           set -euo pipefail
           test -n "${ANDROID_SDK_ROOT:-}"
@@ -130,16 +137,28 @@ jobs:
           KEYSTORE_DIR="$HOME/.local/share/godot/keystores"
           KEYSTORE="$KEYSTORE_DIR/debug.keystore"
           mkdir -p "$CONFIG_DIR" "$KEYSTORE_DIR"
-          if [[ ! -f "$KEYSTORE" ]]; then
+          if [[ -n "${PERSISTENT_KEYSTORE_BASE64:-}" ]]; then
+            test -n "${PERSISTENT_KEYSTORE_PASSWORD:-}" || { echo "ERROR: ANDROID_DEBUG_KEYSTORE_PASSWORD secret is required with the persistent keystore."; exit 1; }
+            KEY_ALIAS="${PERSISTENT_KEY_ALIAS:-androiddebugkey}"
+            STORE_PASSWORD="$PERSISTENT_KEYSTORE_PASSWORD"
+            printf '%s' "$PERSISTENT_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE"
+            chmod 600 "$KEYSTORE"
+            "$JAVA_HOME/bin/keytool" -list -keystore "$KEYSTORE" \
+              -storepass "$STORE_PASSWORD" -alias "$KEY_ALIAS" >/dev/null
+            echo "Using persistent debug signing keystore from encrypted GitHub Actions secrets."
+          else
+            KEY_ALIAS="androiddebugkey"
+            STORE_PASSWORD="android"
             "$JAVA_HOME/bin/keytool" -genkeypair -v \
               -keystore "$KEYSTORE" \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
+              -storepass "$STORE_PASSWORD" \
+              -alias "$KEY_ALIAS" \
+              -keypass "$STORE_PASSWORD" \
               -keyalg RSA \
               -keysize 2048 \
               -validity 10000 \
               -dname "cn=Godot, ou=Godot Engine, o=Stichting Godot, c=NL"
+            echo "Persistent signing secrets are not configured; using an ephemeral CI debug keystore."
           fi
           cat > "$CONFIG_DIR/editor_settings-4.7.tres" <<EOF
           [gd_resource type="EditorSettings" format=3]
@@ -148,13 +167,13 @@ jobs:
           export/android/android_sdk_path = "${ANDROID_SDK_ROOT}"
           export/android/java_sdk_path = "${JAVA_HOME}"
           export/android/debug_keystore = "${KEYSTORE}"
-          export/android/debug_keystore_user = "androiddebugkey"
-          export/android/debug_keystore_pass = "android"
+          export/android/debug_keystore_user = "${KEY_ALIAS}"
+          export/android/debug_keystore_pass = "${STORE_PASSWORD}"
           EOF
           {
             echo "GODOT_ANDROID_KEYSTORE_DEBUG_PATH=$KEYSTORE"
-            echo "GODOT_ANDROID_KEYSTORE_DEBUG_USER=androiddebugkey"
-            echo "GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD=android"
+            echo "GODOT_ANDROID_KEYSTORE_DEBUG_USER=$KEY_ALIAS"
+            echo "GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD=$STORE_PASSWORD"
           } >> "$GITHUB_ENV"
           echo "Configured Godot editor settings and export keystore environment for Android."
 
@@ -174,7 +193,7 @@ jobs:
             --exit-code "$status" \
             --require "Godot Engine v$GODOT_TEMPLATE_VERSION"
 
-      - name: Run character foundation automated suite (1,166 checks)
+      - name: Run character foundation automated suite (1,405 checks)
         run: |
           set -euo pipefail
           status=0
@@ -186,7 +205,7 @@ jobs:
             --exit-code "$status" \
             --require "Godot Engine v$GODOT_TEMPLATE_VERSION" \
             --require "SENTINELS: 9/9 test sections reached their completion sentinel." \
-            --require-regex '^PASS: 1166 checks, 0 failures\.$'
+            --require-regex '^PASS: 1405 checks, 0 failures\.$'
 
       - name: Run player smoke test
         run: |

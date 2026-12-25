@@ -20,20 +20,23 @@ const MAX_YAW_DEGREES := 360.0
 @export_range(1.0, 15.0, 0.05) var max_distance: float = 8.0
 @export var default_yaw_degrees: float = DEFAULT_YAW_DEGREES
 @export var default_pitch_degrees: float = DEFAULT_PITCH_DEGREES
-@export var min_pitch_degrees: float = -55.0
-@export var max_pitch_degrees: float = 70.0
+@export var min_pitch_degrees: float = -20.0
+@export var max_pitch_degrees: float = 65.0
 @export_range(0.0, 1.0, 0.01) var zoom_step: float = 0.5
 @export_range(0.0, 30.0, 0.1) var zoom_smooth: float = 10.0
 
 @export_group("Collision")
 @export_flags_3d_physics var collision_mask: int = 1
-@export_range(0.0, 0.5, 0.01) var collision_margin: float = 0.12
-@export_range(0.05, 1.0, 0.01) var collision_radius: float = 0.22
+@export_range(0.0, 0.5, 0.01) var collision_margin: float = 0.16
+@export_range(0.05, 1.0, 0.01) var collision_radius: float = 0.26
 
 @export_group("Camera")
 @export var field_of_view: float = 60.0
-@export var near_clip: float = 0.05
+@export var near_clip: float = 0.08
 @export var far_clip: float = 200.0
+## When SpringArm collision pushes the camera closer than this distance the
+## playground hides the character rig to prevent seeing clipped geometry.
+@export_range(0.3, 1.5, 0.05) var occlusion_hide_distance: float = 0.8
 
 var _yaw_degrees: float = DEFAULT_YAW_DEGREES
 var _pitch_degrees: float = DEFAULT_PITCH_DEGREES
@@ -106,8 +109,10 @@ func _apply_immediate() -> void:
 # ---------------------------------------------------------------------------
 
 func Orbit(relative_degrees: Vector2) -> CharacterCommandResult:
-	## x: yaw delta (degrees, positive turns view right/clockwise from above).
-	## y: pitch delta (degrees, positive raises the camera).
+	## x: yaw delta in degrees (positive increases the orbit angle; look
+	##    input adapters negate horizontal screen-right input so pushing or
+	##    dragging right turns the view right).
+	## y: pitch delta (degrees, positive raises the camera / looks down).
 	if not relative_degrees.is_finite():
 		return CharacterCommandResult.blocked(&"invalid_orbit", "Orbit delta must be finite.")
 	_yaw_degrees = wrapf(_yaw_degrees + relative_degrees.x, MIN_YAW_DEGREES, MAX_YAW_DEGREES)
@@ -237,13 +242,16 @@ func GetForward() -> Vector3:
 
 
 func GetRight() -> Vector3:
+	## Screen-right on the ground plane: forward x world-up. At yaw 0 the
+	## camera sits behind on -Z looking along +Z, so screen-right is -X.
 	var yaw := deg_to_rad(_yaw_degrees)
-	return Vector3(cos(yaw), 0.0, -sin(yaw)).normalized()
+	return Vector3(-cos(yaw), 0.0, sin(yaw)).normalized()
 
 
 func GetPlanarBasis() -> Basis:
-	## Same semantics as the legacy controller's camera basis: -Z forward,
-	## +X right. Here right/up/forward form an orthonormal world basis.
+	## Orthonormal world columns: x = screen-right, y = world-up,
+	## z = planar camera forward. Adapters should use GetRight()/GetForward()
+	## directly for movement so screen-relative left/right stays explicit.
 	return Basis(GetRight(), Vector3.UP, GetForward())
 
 
@@ -253,3 +261,9 @@ func GetCamera() -> Camera3D:
 
 func GetSpringArm() -> SpringArm3D:
 	return _spring_arm
+
+
+func is_occluded_too_close() -> bool:
+	## True when collision shortened the arm enough that rendering the body
+	## would expose the inside of the character to the camera.
+	return _ready_done and GetActualDistance() < occlusion_hide_distance
