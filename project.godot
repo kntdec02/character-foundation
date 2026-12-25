@@ -11,7 +11,7 @@ config_version=5
 [application]
 
 config/name="RosalieBlackwoodPlugin"
-run/main_scene="uid://dbvoj6rua7hx3"
+run/main_scene="res://scenes/android_baseline.tscn"
 config/features=PackedStringArray("4.7", "Forward Plus")
 
 [display]
@@ -85,10 +85,17 @@ gamepad_zoom={
 ]
 }
 
+[input_devices]
+
+pointing/emulate_touch_from_mouse=false
+pointing/emulate_mouse_from_touch=false
+
 [physics]
 
 3d/physics_engine="Jolt Physics"
 
 [rendering]
 
+renderer/rendering_method.mobile="mobile"
 rendering_device/driver.windows="d3d12"
+textures/vram_compression/import_etc2_astc=true

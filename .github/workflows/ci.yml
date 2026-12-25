@@ -1,0 +1,339 @@
+name: Rosalie Original Android Baseline CI
+
+on:
+  push:
+    branches: [original-android-baseline]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: original-android-baseline-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GODOT_RELEASE: "4.7.2-stable"
+  GODOT_TEMPLATE_VERSION: "4.7.2.stable"
+  GODOT_SOURCE_URL: "https://github.com/godotengine/godot/releases/download/4.7.2-stable"
+  APK_VULKAN_PATH: "build/android/rosalie-original-vulkan-arm64-debug.apk"
+  APK_COMPAT_PATH: "build/android/rosalie-original-compat-arm64-debug.apk"
+  ANDROID_BUILD_TOOLS: "36.1.0"
+  ANDROID_PACKAGE_VULKAN: "com.kntdec02.rosaliebaseline.vulkan"
+  ANDROID_PACKAGE_COMPAT: "com.kntdec02.rosaliebaseline.compat"
+
+jobs:
+  verify-android:
+    name: Verify original baseline and build Vulkan + Compatibility ARM64 debug APKs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Prepare report directories
+        run: mkdir -p build/ci-logs build/android
+
+      - name: Install Godot 4.7.2 editor
+        run: |
+          set -euo pipefail
+          GODOT_DIR="$RUNNER_TEMP/godot"
+          mkdir -p "$GODOT_DIR"
+          curl -fsSL --retry 5 --retry-delay 3 \
+            -o "$GODOT_DIR/godot.zip" \
+            "$GODOT_SOURCE_URL/Godot_v${GODOT_RELEASE}_linux.x86_64.zip"
+          unzip -q -o "$GODOT_DIR/godot.zip" -d "$GODOT_DIR"
+          mv "$GODOT_DIR/Godot_v${GODOT_RELEASE}_linux.x86_64" "$GODOT_DIR/godot"
+          chmod +x "$GODOT_DIR/godot"
+          echo "$GODOT_DIR" >> "$GITHUB_PATH"
+          "$GODOT_DIR/godot" --version | tee build/ci-logs/godot-version.log
+
+      - name: Cache Godot Android export templates
+        id: template-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/godot/export_templates/4.7.2.stable
+          key: godot-android-templates-${{ runner.os }}-4.7.2-stable-v1
+
+      - name: Install Godot 4.7.2 Android export templates
+        run: |
+          set -euo pipefail
+          TEMPLATE_DIR="$HOME/.local/share/godot/export_templates/${GODOT_TEMPLATE_VERSION}"
+          mkdir -p "$TEMPLATE_DIR"
+          if [[ ! -f "$TEMPLATE_DIR/android_debug.apk" || ! -f "$TEMPLATE_DIR/android_release.apk" || ! -f "$TEMPLATE_DIR/version.txt" ]]; then
+            echo "Template cache miss; downloading official Godot 4.7.2 export templates."
+            curl -fsSL --retry 5 --retry-delay 3 \
+              -o "$RUNNER_TEMP/templates.tpz" \
+              "$GODOT_SOURCE_URL/Godot_v${GODOT_RELEASE}_export_templates.tpz"
+            unzip -j -o "$RUNNER_TEMP/templates.tpz" \
+              "templates/android_debug.apk" \
+              "templates/android_release.apk" \
+              "templates/version.txt" \
+              -d "$TEMPLATE_DIR"
+            rm -f "$RUNNER_TEMP/templates.tpz"
+          else
+            echo "Restored Godot Android export templates from cache."
+          fi
+          test "$(tr -d '\r\n' < "$TEMPLATE_DIR/version.txt")" = "$GODOT_TEMPLATE_VERSION"
+          ls -lh "$TEMPLATE_DIR"
+
+      - name: Set up Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Check Java 17
+        run: |
+          set -euo pipefail
+          test -n "${JAVA_HOME:-}"
+          "$JAVA_HOME/bin/java" -version
+
+      - name: Install Android SDK command-line tools and packages
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          mkdir -p "$SDK_ROOT"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$SDKMANAGER" ]]; then
+            echo "Downloading Android command-line tools 24.0..."
+            CMDLINE_TOOLS_URL="https://dl.google.com/android/repository/commandlinetools-linux-17093898_latest.zip"
+            curl -fsSL --retry 5 --retry-delay 3 \
+              -o "$RUNNER_TEMP/cmdline-tools.zip" "$CMDLINE_TOOLS_URL"
+            rm -rf "$RUNNER_TEMP/cmdline-tools-unpack" "$SDK_ROOT/cmdline-tools/latest"
+            mkdir -p "$RUNNER_TEMP/cmdline-tools-unpack" "$SDK_ROOT/cmdline-tools"
+            unzip -q "$RUNNER_TEMP/cmdline-tools.zip" -d "$RUNNER_TEMP/cmdline-tools-unpack"
+            mv "$RUNNER_TEMP/cmdline-tools-unpack/cmdline-tools" "$SDK_ROOT/cmdline-tools/latest"
+          fi
+          echo "Using Android cmdline-tools: $(grep '^Pkg.Revision' "$SDK_ROOT/cmdline-tools/latest/source.properties" || true)"
+          export ANDROID_SDK_ROOT="$SDK_ROOT"
+          export ANDROID_HOME="$SDK_ROOT"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "$SDK_ROOT/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install \
+            "platform-tools" \
+            "platforms;android-36" \
+            "build-tools;${ANDROID_BUILD_TOOLS}" < <(yes)
+          "$SDK_ROOT/platform-tools/adb" version | tee build/ci-logs/android-sdk.log
+          ls -l "$SDK_ROOT/build-tools/${ANDROID_BUILD_TOOLS}/apksigner" | tee -a build/ci-logs/android-sdk.log
+
+      - name: Configure Godot Android toolchain and debug keystore
+        env:
+          # Optional persistent debug signing identity. When these repository
+          # secrets are configured, every CI run signs with the same debug
+          # certificate; otherwise an ephemeral CI debug keystore is generated.
+          PERSISTENT_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
+          PERSISTENT_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_DEBUG_KEYSTORE_PASSWORD }}
+          PERSISTENT_KEY_ALIAS: ${{ secrets.ANDROID_DEBUG_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          test -n "${ANDROID_SDK_ROOT:-}"
+          test -n "${JAVA_HOME:-}"
+          CONFIG_DIR="$HOME/.config/godot"
+          KEYSTORE_DIR="$HOME/.local/share/godot/keystores"
+          KEYSTORE="$KEYSTORE_DIR/debug.keystore"
+          mkdir -p "$CONFIG_DIR" "$KEYSTORE_DIR"
+          if [[ -n "${PERSISTENT_KEYSTORE_BASE64:-}" ]]; then
+            test -n "${PERSISTENT_KEYSTORE_PASSWORD:-}" || { echo "ERROR: ANDROID_DEBUG_KEYSTORE_PASSWORD secret is required with the persistent keystore."; exit 1; }
+            KEY_ALIAS="${PERSISTENT_KEY_ALIAS:-androiddebugkey}"
+            STORE_PASSWORD="$PERSISTENT_KEYSTORE_PASSWORD"
+            printf '%s' "$PERSISTENT_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE"
+            chmod 600 "$KEYSTORE"
+            "$JAVA_HOME/bin/keytool" -list -keystore "$KEYSTORE" \
+              -storepass "$STORE_PASSWORD" -alias "$KEY_ALIAS" >/dev/null
+            echo "Using persistent debug signing keystore from encrypted GitHub Actions secrets."
+          else
+            KEY_ALIAS="androiddebugkey"
+            STORE_PASSWORD="android"
+            "$JAVA_HOME/bin/keytool" -genkeypair -v \
+              -keystore "$KEYSTORE" \
+              -storepass "$STORE_PASSWORD" \
+              -alias "$KEY_ALIAS" \
+              -keypass "$STORE_PASSWORD" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "cn=Godot, ou=Godot Engine, o=Stichting Godot, c=NL"
+            echo "Persistent signing secrets are not configured; using an ephemeral CI debug keystore."
+          fi
+          cat > "$CONFIG_DIR/editor_settings-4.7.tres" <<EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/android_sdk_path = "${ANDROID_SDK_ROOT}"
+          export/android/java_sdk_path = "${JAVA_HOME}"
+          export/android/debug_keystore = "${KEYSTORE}"
+          export/android/debug_keystore_user = "${KEY_ALIAS}"
+          export/android/debug_keystore_pass = "${STORE_PASSWORD}"
+          EOF
+          {
+            echo "GODOT_ANDROID_KEYSTORE_DEBUG_PATH=$KEYSTORE"
+            echo "GODOT_ANDROID_KEYSTORE_DEBUG_USER=$KEY_ALIAS"
+            echo "GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD=$STORE_PASSWORD"
+          } >> "$GITHUB_ENV"
+          echo "Configured Godot editor settings and export keystore environment for Android."
+
+      - name: Verify upstream preservation, renderer and export preset configuration
+        run: |
+          set -euo pipefail
+          python3 tools/ci/verify_baseline.py | tee build/ci-logs/baseline-config.log
+
+      - name: Headless editor import
+        run: |
+          set -euo pipefail
+          status=0
+          timeout 600 godot --headless --path . --import > build/ci-logs/import.log 2>&1 || status=$?
+          cat build/ci-logs/import.log
+          python3 tools/ci/check_log.py \
+            --log build/ci-logs/import.log \
+            --exit-code "$status" \
+            --require "Godot Engine v$GODOT_TEMPLATE_VERSION"
+
+      - name: Run Android baseline smoke and touch bridge checks
+        run: |
+          set -euo pipefail
+          status=0
+          timeout 300 godot --headless --path . --script res://tests/android_baseline_smoke.gd \
+            > build/ci-logs/android_baseline_smoke.log 2>&1 || status=$?
+          cat build/ci-logs/android_baseline_smoke.log
+          python3 tools/ci/check_log.py \
+            --log build/ci-logs/android_baseline_smoke.log \
+            --exit-code "$status" \
+            --require "Godot Engine v$GODOT_TEMPLATE_VERSION" \
+            --require "SMOKE: baseline meshes=30 cloth_surfaces=26 cull_back=26 outline_next_pass=26 overrides=0" \
+            --require "SMOKE: PASS android_baseline"
+
+      - name: Run legacy demo smoke test
+        run: |
+          set -euo pipefail
+          status=0
+          timeout 180 godot --headless --verbose --path . --quit-after 120 res://scenes/demo.tscn \
+            > build/ci-logs/legacy_demo.log 2>&1 || status=$?
+          cat build/ci-logs/legacy_demo.log
+          python3 tools/ci/check_log.py \
+            --log build/ci-logs/legacy_demo.log \
+            --exit-code "$status" \
+            --require "Godot Engine v$GODOT_TEMPLATE_VERSION" \
+            --require "Completed load for: 'res://scenes/demo.tscn'"
+
+      - name: Export signed ARM64 Android Mobile/Vulkan debug APK
+        run: |
+          set -euo pipefail
+          python3 tools/ci/set_android_renderer.py mobile
+          grep -F 'renderer/rendering_method.mobile="mobile"' project.godot
+          status=0
+          timeout 600 godot --headless --path . --export-debug "Android Mobile (Vulkan)" "$APK_VULKAN_PATH" \
+            > build/ci-logs/android-vulkan-export.log 2>&1 || status=$?
+          cat build/ci-logs/android-vulkan-export.log
+          python3 tools/ci/check_log.py \
+            --log build/ci-logs/android-vulkan-export.log \
+            --exit-code "$status" \
+            --require "Godot Engine v$GODOT_TEMPLATE_VERSION"
+          test -s "$APK_VULKAN_PATH"
+
+      - name: Export signed ARM64 Android Compatibility debug APK
+        run: |
+          set -euo pipefail
+          python3 tools/ci/set_android_renderer.py gl_compatibility
+          grep -F 'renderer/rendering_method.mobile="gl_compatibility"' project.godot
+          status=0
+          timeout 600 godot --headless --path . --export-debug "Android Compatibility" "$APK_COMPAT_PATH" \
+            > build/ci-logs/android-compat-export.log 2>&1 || status=$?
+          cat build/ci-logs/android-compat-export.log
+          python3 tools/ci/check_log.py \
+            --log build/ci-logs/android-compat-export.log \
+            --exit-code "$status" \
+            --require "Godot Engine v$GODOT_TEMPLATE_VERSION"
+          test -s "$APK_COMPAT_PATH"
+
+      - name: Verify both APK signatures, manifests, ABIs and payloads
+        run: |
+          set -euo pipefail
+          BUILD_TOOLS_DIR="$ANDROID_SDK_ROOT/build-tools/${ANDROID_BUILD_TOOLS}"
+          verify_variant() {
+            local variant="$1" apk="$2" expected_package="$3" expected_label="$4"
+            local badging="build/ci-logs/apk-${variant}-badging.log"
+            local signature="build/ci-logs/apk-${variant}-signature.log"
+            local status=0
+            "$BUILD_TOOLS_DIR/aapt2" dump badging "$apk" > "$badging" 2>&1 || status=$?
+            cat "$badging"
+            test "$status" -eq 0
+            status=0
+            "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$apk" > "$signature" 2>&1 || status=$?
+            cat "$signature"
+            test "$status" -eq 0
+            python3 tools/ci/verify_apk.py \
+              --apk "$apk" \
+              --badging "$badging" \
+              --signature "$signature" \
+              --expected-package "$expected_package" \
+              --expected-label "$expected_label" | tee "build/ci-logs/apk-${variant}-verify.log"
+            sha256sum "$apk" > "${apk}.sha256"
+            stat -c '%s' "$apk" > "build/ci-logs/apk-${variant}-size-bytes.txt"
+            cat "${apk}.sha256" | tee "build/ci-logs/apk-${variant}-sha256.log"
+          }
+          verify_variant vulkan "$APK_VULKAN_PATH" "$ANDROID_PACKAGE_VULKAN" "Rosalie Original Vulkan"
+          verify_variant compat "$APK_COMPAT_PATH" "$ANDROID_PACKAGE_COMPAT" "Rosalie Original Compatibility"
+
+      - name: Write build summary
+        if: always()
+        run: |
+          set -euo pipefail
+          {
+            echo "repository=${GITHUB_REPOSITORY}"
+            echo "commit=${GITHUB_SHA}"
+            echo "ref=${GITHUB_REF}"
+            echo "run_id=${GITHUB_RUN_ID}"
+            echo "run_attempt=${GITHUB_RUN_ATTEMPT}"
+            echo "workflow_run_url=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            if [[ -f build/ci-logs/godot-version.log ]]; then
+              echo "godot_version=$(head -n1 build/ci-logs/godot-version.log || true)"
+            fi
+            for variant in vulkan compat; do
+              if [[ "$variant" == "vulkan" ]]; then apk="$APK_VULKAN_PATH"; else apk="$APK_COMPAT_PATH"; fi
+              if [[ -f "$apk" ]]; then
+                echo "${variant}_apk_path=${apk}"
+                echo "${variant}_apk_size_bytes=$(stat -c '%s' "$apk")"
+                echo "${variant}_apk_sha256=$(sha256sum "$apk" | awk '{print $1}')"
+              fi
+            done
+          } | tee build/ci-logs/summary.txt
+
+      - name: Upload test reports and CI logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: baseline-test-reports
+          path: build/ci-logs/
+          if-no-files-found: warn
+          retention-days: 14
+          overwrite: true
+
+      - name: Upload signed ARM64 Android Mobile/Vulkan debug APK
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rosalie-original-android-vulkan-debug
+          path: |
+            build/android/rosalie-original-vulkan-arm64-debug.apk
+            build/android/rosalie-original-vulkan-arm64-debug.apk.sha256
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+      - name: Upload signed ARM64 Android Compatibility debug APK
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rosalie-original-android-compat-debug
+          path: |
+            build/android/rosalie-original-compat-arm64-debug.apk
+            build/android/rosalie-original-compat-arm64-debug.apk.sha256
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true

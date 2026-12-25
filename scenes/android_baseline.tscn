@@ -1,0 +1,21 @@
+[gd_scene format=3]
+
+[ext_resource type="PackedScene" uid="uid://dbvoj6rua7hx3" path="res://scenes/demo.tscn" id="1_demo"]
+[ext_resource type="Script" uid="uid://bsq6d6f7hdb36" path="res://scripts/android_touch_controls.gd" id="2_touch"]
+
+[node name="OriginalAndroidBaseline" type="Node3D"]
+
+[node name="Demo" parent="." instance=ExtResource("1_demo")]
+
+[node name="TouchLayer" type="CanvasLayer" parent="."]
+layer = 20
+
+[node name="TouchOverlay" type="Control" parent="TouchLayer"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+script = ExtResource("2_touch")
