@@ -66,7 +66,7 @@ manual morph layer in `scripts/FaceAnimator.gd`.
   MIT-licensed project assets.
 - **CI/CD** — `.github/workflows/ci.yml` runs on GitHub-hosted Ubuntu with
   official Godot 4.7.2, matching export templates, Temurin JDK 17 and Android
-  SDK build-tools 36.1.0. It performs headless editor import, runs
+  SDK platform 36/build-tools 36.1.0. It performs headless editor import, runs
   `tests/test_character_foundation.gd`, `tests/smoke_player.gd`,
   `tests/smoke_playground.gd` and the legacy `scenes/demo.tscn` smoke run,
   checks logs for runtime errors and completion sentinels, builds a signed
@@ -79,9 +79,12 @@ manual morph layer in `scripts/FaceAnimator.gd`.
 - **Entry point:** `scenes/character_playground.tscn`; legacy `scenes/demo.tscn`
   is preserved and remains runnable.
 - **Preset:** `Android` in `export_presets.cfg`, debug APK, `arm64-v8a` only,
-  min SDK 29, target SDK 36, package
-  `com.kntdec02.characterfoundation`, debug-signed with the standard debug
-  keystore.
+  package `com.kntdec02.characterfoundation`, debug-signed with the standard
+  debug keystore. Prebuilt-template export does not allow min/target SDK
+  overrides (Godot rejects non-empty overrides unless Gradle build is enabled),
+  so those options are empty; Godot 4.7.2's prebuilt template plus the Mobile
+  Vulkan renderer yields effective min SDK 29 and target SDK 36, checked from
+  the built APK with `aapt` in CI.
 - **Renderer:** desktop keeps the authored Forward Plus setting; the Android
   platform override selects Godot's **Mobile** (Vulkan) renderer because the
   project uses standard 3D spatial shaders, skinned meshes and

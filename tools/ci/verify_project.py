@@ -114,8 +114,14 @@ def main() -> int:
         option("package/unique_name") == "com.kntdec02.characterfoundation",
         "Android package id configured",
     )
-    check(option("gradle_build/min_sdk") == "29", "min SDK 29 (Vulkan)")
-    check(option("gradle_build/target_sdk") == "36", "target SDK 36")
+    check(
+        option("gradle_build/min_sdk") == "",
+        "min SDK override left empty (prebuilt template + Vulkan default is 29)",
+    )
+    check(
+        option("gradle_build/target_sdk") == "",
+        "target SDK override left empty (prebuilt 4.7.2 template default is 36)",
+    )
     check(option("export_path", preset).endswith(".apk"), "Android export path ends in .apk")
     check("tests/*" in option("exclude_filter", preset), "tests excluded from APK payload")
 
