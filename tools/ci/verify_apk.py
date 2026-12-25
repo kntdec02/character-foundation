@@ -43,7 +43,11 @@ def main() -> int:
     badging = args.badging.read_text(encoding="utf-8", errors="replace") if args.badging.is_file() else ""
     signature = args.signature.read_text(encoding="utf-8", errors="replace") if args.signature.is_file() else ""
     check(f"package: name='{args.expected_package}'" in badging, "manifest package id matches")
-    check(f"sdkVersion:'{args.expected_min_sdk}'" in badging, f"min SDK {args.expected_min_sdk}")
+    check(
+        f"sdkVersion:'{args.expected_min_sdk}'" in badging
+        or f"minSdkVersion:'{args.expected_min_sdk}'" in badging,
+        f"min SDK {args.expected_min_sdk}",
+    )
     check(f"targetSdkVersion:'{args.expected_target_sdk}'" in badging, f"target SDK {args.expected_target_sdk}")
     check("application-label:" in badging, "application label is present")
     check("Verifies" in signature or "Verified using" in signature, "apksigner verification succeeded")
