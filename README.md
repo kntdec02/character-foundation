@@ -129,23 +129,47 @@ manual morph layer in `scripts/FaceAnimator.gd`.
   in `docs/character-audit.md`.
 - **Export path:** `build/android/rosalie-character-foundation-arm64-debug.apk`
   (ignored by Git; use the workflow artifact).
-- **CI artifacts:** each successful workflow run uploads
-  `rosalie-character-foundation-android-debug` containing
-  `rosalie-character-foundation-arm64-debug.apk` plus the `test-reports`
-  artifact. The latest Phase 2 run, APK size/SHA-256 and artifact links are
-  recorded in `docs/character-audit.md` §6.7. GitHub artifact downloads require
-  a signed-in account and expire; re-run the workflow (`workflow_dispatch`) to
-  regenerate.
+- **Phase 2 CI green run (commit `65e58e6`):** [workflow run
+  51797558320](https://github.com/kntdec02/character-foundation/actions/runs/51797558320)
+  succeeded on `ubuntu-24.04` with Godot `4.7.2.stable.official.ed1daf0bf`.
+  Headless editor import succeeded; foundation suite passed **1,405 checks, 0
+  failures** with **9/9 sentinels**; player and playground smoke tests passed
+  (`SMOKE: PASS player`, `SMOKE: PASS playground`); legacy `scenes/demo.tscn`
+  loaded and ran 120 frames; project configuration passed **40/40**; APK
+  verification passed **16/16**. Artifacts:
+  - `rosalie-character-foundation-android-debug`
+    ([artifact 17852934677](https://github.com/kntdec02/character-foundation/actions/runs/51797558320/artifacts/17852934677),
+    zip 48,697,321 bytes, expires 2027-01-24): APK
+    `rosalie-character-foundation-arm64-debug.apk`, **49,547,701 bytes
+    (47.25 MiB)**, SHA-256
+    `d7b1a2855d3a7e2263d2f2a744fa3257c98b837d6884a1a2b17e2d6c23c6a894`.
+    Verified package `com.kntdec02.characterfoundation`, version
+    `1.1.0-foundation`, min SDK 24, target SDK 36, only `arm64-v8a` native
+    ABI, APK Signature Scheme v2+v3, signer DN
+    `CN=Godot, OU=Godot Engine, O=Stichting Godot, C=NL`, certificate SHA-256
+    `562a2786ac9b70d530ac2bfe5dd2781f33f78b92dab4fa1479171a0d39af946c`.
+  - `test-reports`
+    ([artifact 17853521962](https://github.com/kntdec02/character-foundation/actions/runs/51797558320/artifacts/17853521962),
+    zip 12,535 bytes, expires 2027-01-08).
+  GitHub artifact downloads require a signed-in account and expire; re-run
+  the workflow (`workflow_dispatch`) to regenerate. Because signing is
+  currently ephemeral (below), later runs produce a different APK SHA-256 and
+  debug certificate; a docs-only follow-up commit triggers its own CI run.
 - **Persistent debug signing (optional secrets):** an authorized repository
   administrator can store an encrypted debug keystore identity in the three
   Actions secrets above. Generate the debug keystore outside the repository
   with a strong store password and the standard debug DN
   `cn=Godot, ou=Godot Engine, o=Stichting Godot, c=NL` (so `CN=Godot` passes
   APK verification), base64-encode it to the secret, and keep a secure offline
-  backup. Secret values are never printed by CI or committed. Until those
-  secrets are configured, each CI run generates an ephemeral debug keystore,
-  so APK SHA-256/signature identity is not persistent between runs. Debug
-  signing is for side-load testing only, not Play Store release signing.
+  backup. Secret values are never printed by CI or committed. In the Phase 2
+  run 51797558320 these secrets were **not configured** (CI logged
+  `Persistent signing secrets are not configured; using an ephemeral CI debug
+  keystore.`), and the session's OAuth grant covered `repo`/`workflow`, not
+  repository secret administration; therefore each CI run generates an
+  ephemeral debug keystore and APK SHA-256/certificate identity is not yet
+  persistent between runs. The workflow support is ready for an authorized
+  repository admin to add the three secrets. Debug signing is for side-load
+  testing only, not Play Store release signing.
 
 ### Known limitations
 

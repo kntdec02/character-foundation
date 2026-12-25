@@ -565,5 +565,47 @@ PASS, and local import clean. GitHub Actions workflow now requires the exact
 Mobile/Vulkan visual output, actual touch ergonomics and multi-resolution
 device rendering require the Phase 2 physical Android retest checklist in
 `README.md`; until that second device playtest passes, the device-level visual/
-touch/layout defects are not claimed resolved. Phase 2 CI run/APK artifact
-details are recorded after the workflow completes.
+touch/layout defects are not claimed resolved.
+
+**Phase 2 GitHub Actions run and APK (static/automated verification):**
+
+- **Run:** [workflow run
+  51797558320](https://github.com/kntdec02/character-foundation/actions/runs/51797558320)
+  on `main` at commit
+  `65e58e6b167c885c2cf2db135c6028a043c304b6` completed **success** on
+  `ubuntu-24.04` with Godot `4.7.2.stable.official.ed1daf0bf`. Steps passed:
+  project config **40/40**, headless import, foundation suite **PASS: 1405
+  checks, 0 failures** with **9/9 sentinels**, player smoke `SMOKE: PASS
+  player`, playground smoke `SMOKE: PASS playground` (34 world children),
+  legacy `scenes/demo.tscn` 120-frame run, signed ARM64 debug APK export, and
+  APK verification **16/16**.
+- **Artifacts:** `rosalie-character-foundation-android-debug`
+  ([artifact 17852934677](https://github.com/kntdec02/character-foundation/actions/runs/51797558320/artifacts/17852934677),
+  zip 48,697,321 bytes, expires 2027-01-24) contains
+  `rosalie-character-foundation-arm64-debug.apk`, **49,547,701 bytes
+  (47.25 MiB)**, SHA-256
+  `d7b1a2855d3a7e2263d2f2a744fa3257c98b837d6884a1a2b17e2d6c23c6a894`;
+  `test-reports`
+  ([artifact 17853521962](https://github.com/kntdec02/character-foundation/actions/runs/51797558320/artifacts/17853521962),
+  zip 12,535 bytes, expires 2027-01-08). Artifact downloads require a
+  signed-in GitHub account. The APK is package
+  `com.kntdec02.characterfoundation`, version `1.1.0-foundation`, min SDK 24,
+  target SDK 36, only `arm64-v8a` ABI, and verified with APK Signature Scheme
+  v2+v3 by the CI-generated debug certificate `CN=Godot, OU=Godot Engine,
+  O=Stichting Godot, C=NL`, certificate SHA-256
+  `562a2786ac9b70d530ac2bfe5dd2781f33f78b92dab4fa1479171a0d39af946c`.
+- **Signing persistence:** the workflow now accepts optional encrypted
+  repository secrets `ANDROID_DEBUG_KEYSTORE_BASE64`,
+  `ANDROID_DEBUG_KEYSTORE_PASSWORD` and optional
+  `ANDROID_DEBUG_KEY_ALIAS`, validates the keystore with `keytool`, and writes
+  editor settings without printing secret values. In run 51797558320 CI
+  logged `Persistent signing secrets are not configured; using an ephemeral CI
+  debug keystore.`, so the certificate digest differs from the Phase 1 run
+  (`2830ba39…`) and will differ on later runs; the session's OAuth grant was
+  limited to `repo`/`workflow` and could not administer Actions secrets.
+  Persistent signing therefore remains an optional admin setup, not a completed
+  configuration; no keystore/password was committed or exposed.
+- **Still requires physical device:** these CI results prove automated logic,
+  configuration, build and static APK verification only. A second physical
+  Android playtest is required for the visual/touch/layout/performance items
+  in the README Phase 2 checklist.

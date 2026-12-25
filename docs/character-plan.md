@@ -279,3 +279,14 @@ See `docs/character-audit.md` §6.7 for evidence and the verification boundary.
 Mobile/Vulkan rendering, touch feel, real performance and multi-resolution
 device layout remain unconfirmed; use the Phase 2 physical Android retest
 checklist in `README.md`.
+
+**Post-CI status (run 51797558320):** commit `65e58e6` on `main` passed the
+full GitHub Actions workflow: foundation suite **1,405 checks / 0 failures**
+(9/9 sentinels), both smoke tests, legacy demo, project config 40/40 and APK
+verification 16/16. Artifact `rosalie-character-foundation-android-debug`
+(artifact 17852934677) contains the 49,547,701-byte ARM64 APK with SHA-256
+`d7b1a2855d3a7e2263d2f2a744fa3257c98b837d6884a1a2b17e2d6c23c6a894`;
+`test-reports` is artifact 17853521962. Signing remained ephemeral because the
+persistent debug-keystore Actions secrets were not configured (workflow support
+is in place); see `docs/character-audit.md` §6.7. A second physical device
+playtest is still required before claiming visual/touch/layout defects resolved.
