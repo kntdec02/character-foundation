@@ -189,16 +189,21 @@ work, debug toggles don't error, UI and touch layers isolate input.
   deferred until a GPU/device exists. Original GLB import settings and 2K+ PNGs
   were not mutated; ETC2/ASTC import is enabled so Android export validation
   passes while the desktop default renderer stays Forward Plus.
-- **Android delivery is configured for GitHub-hosted CI.** `export_presets.cfg`
-  now contains an ARM64-only `Android` debug preset (package
+- **Android delivery is built and statically verified in GitHub-hosted CI.**
+  `export_presets.cfg` contains an ARM64-only `Android` debug preset (package
   `com.kntdec02.characterfoundation`, debug signing, prebuilt export template;
   min/target SDK overrides left empty for prebuilt export; the built manifest
-  reports min SDK 24 (4.7.2 prebuilt template default) and target SDK 36). `.github/workflows/ci.yml` provisions Godot 4.7.2 + templates,
-  JDK 17 and Android SDK on Ubuntu, runs all headless checks and exports/uploads
-  the APK and test reports, with `workflow_dispatch`. This host still cannot run
-  Android export/device tests (no JDK/SDK/templates/GPU/device) and no Android
-  performance claim is made; see `docs/character-audit.md` §6.6 for run status
-  and the physical-device checklist.
+  reports min SDK 24 (4.7.2 prebuilt template default) and target SDK 36).
+  `.github/workflows/ci.yml` provisions Godot 4.7.2 + templates, JDK 17 and
+  Android SDK on Ubuntu, runs all headless checks and exports/uploads the APK
+  and test reports, with `workflow_dispatch`. The first green run
+  ([51780797760](https://github.com/kntdec02/character-foundation/actions/runs/51780797760),
+  commit `cee9e57`) passed all checks and uploaded a signed ARM64 debug APK
+  (49,518,733 bytes, artifact 17846399677, expires 2027-01-24). The local host
+  and CI runner still have no physical Android device or GPU/display, so
+  device tests and Android visual/performance claims remain unverified; see
+  `docs/character-audit.md` §6.6 for artifacts, limitations and the
+  physical-device checklist.
 
 ## Risks
 
@@ -236,11 +241,12 @@ wrapper):
   warnings).
 
 Honest limitations remain as listed in `docs/character-audit.md` §6.5: no
-local Android/GPU/display verification, no alternate art for required fused
+physical Android/GPU/display verification, no alternate art for required fused
 slots, no authored run/jump/dash/landing clips, and body parameters are bounded
-skeleton scaling rather than new body morphs. Android preset/workflow packaging
-is documented in `docs/character-audit.md` §6.6; GitHub run results and a
-physical-device playtest are separate evidence from this host's headless runs. Configura was assessed at pinned
+skeleton scaling rather than new body morphs. The Android preset, workflow and
+first green GitHub Actions run are documented in `docs/character-audit.md`
+§6.6; a physical-device playtest and real GPU/Mobile performance measurements
+remain separate evidence not yet available. Configura was assessed at pinned
 commit `0a7b08b74a5a7e684d3242cf3f1140cffed023cb` and deliberately not vendored;
 the native layer provides the validated APIs and keeps the repository small and
 exportable without its editor/example tree.

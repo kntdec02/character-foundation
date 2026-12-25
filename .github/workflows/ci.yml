@@ -278,7 +278,7 @@ jobs:
             echo "run_attempt=${GITHUB_RUN_ATTEMPT}"
             echo "workflow_run_url=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
             if [[ -f build/ci-logs/godot-version.log ]]; then
-              echo "godot_version=$(grep -m1 '^Godot Engine' build/ci-logs/godot-version.log || true)"
+              echo "godot_version=$(head -n1 build/ci-logs/godot-version.log || true)"
             fi
             if [[ -f "$APK_PATH" ]]; then
               echo "apk_path=${APK_PATH}"

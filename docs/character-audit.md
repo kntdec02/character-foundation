@@ -16,7 +16,7 @@ started; no user changes were present.
 | Headless verification engine | Official Godot **4.7.2.stable.official.ed1daf0bf** Linux arm64 build, run through the glibc loader in `/home/build/ubuntu-rootfs` because no Godot binary was installed on the Android/Termux host |
 | Existing scenes | `scenes/character_playground.tscn`, `scenes/player_character.tscn`, original `scenes/demo.tscn`, `scenes/character_body.tscn`, `scenes/rosalie_blackwood.tscn` |
 | Existing scripts | Original `scripts/player_controller.gd`, `AnimationStateMachine.gd`, `FaceAnimator.gd`, `EyeJitterModifier.gd`, `Transition.gd`, `moving_target.gd`; `addons/wigglebone/*`; new typed runtime scripts under `scripts/character/` |
-| Android export preset | **Configured** as `Android` (`[preset.1]`) in `export_presets.cfg`: debug APK, `arm64-v8a` only, `com.kntdec02.characterfoundation`, signed with a debug key, prebuilt Godot template export. Min/target SDK overrides are empty (required for prebuilt export); the built APK manifest reports min SDK 24 (Godot 4.7.2 prebuilt template default) and target SDK 36, asserted from the APK via `aapt2` in CI. No APK is committed to Git. |
+| Android export preset | **Built and statically verified in GitHub Actions** ([run 51780797760](https://github.com/kntdec02/character-foundation/actions/runs/51780797760)) as `Android` (`[preset.1]`) in `export_presets.cfg`: debug APK, `arm64-v8a` only, `com.kntdec02.characterfoundation`, signed with a generated CI debug key, prebuilt Godot template export. Min/target SDK overrides are empty (required for prebuilt export); the built APK manifest reports min SDK 24 (Godot 4.7.2 prebuilt template default) and target SDK 36, asserted from the APK via `aapt2` in CI. No APK is committed to Git. |
 | Toolchain on this host | `git`, Python 3.14, curl/unzip/tar. **No** Java/JDK, Gradle, adb, Android SDK, export templates or Godot binary on `PATH`; only Godot 4.7.2 was downloaded (77 MB) to `/home/tools/godot` for verification. CI provisions the Android toolchain on a GitHub-hosted Ubuntu runner. |
 
 Baseline import (`godot --headless --path . --editor --quit`) completed with
@@ -354,15 +354,21 @@ dummy-renderer host FPS is minimal (~2 reported), draw calls/primitives are 0
 and video adapter is empty, so those values must **not** be presented as GPU or
 Android performance evidence.
 
-### 6.5 Remaining limitations / blocked items
+### 6.5 Remaining limitations / unverified items
 
-- **Local Android export/device verification remains unavailable.** This host
-  still has no Java/JDK, Gradle, adb, Android SDK, export templates, GPU/display
-  or physical Android device. The Android preset and GitHub Actions build are
-  configured (§6.6), so the local Android export probe reaches only the
-  expected missing-template/SDK/Java errors. No real-device launch, touch feel,
-  shader-compilation (Mobile/Vulkan), thermal behaviour or FPS/draw-call/memory
-  measurement is claimed from this host.
+- **Physical Android/GPU/device verification remains unavailable.**
+  GitHub-hosted CI now exports and statically verifies the ARM64 debug APK
+  (§6.6). This host and the CI runner still have no physical Android device or
+  rendered GPU window, so real-device launch, touch feel, actual
+  Mobile/Vulkan shader compilation/output, live IK/ribbon visuals, launcher
+  icon rendering, thermal behaviour and real FPS/draw-call/memory measurements
+  remain unverified and are not claimed. The local host itself also still
+  lacks Java/JDK, Gradle, adb, Android SDK, export templates and a GPU/display;
+  its local Android export probe reaches only the expected missing-toolchain
+  errors.
+- The prebuilt Godot 4.7.2 template produces a non-fatal `aapt2` warning that
+  `com.godot.game:mipmap/themed_icon` (`anydpi-v26`) is missing; launcher and
+  themed-icon behavior require device confirmation.
 - Visual appearance, shadows, ribbon placement, IK quality during live
   animation, and debug overlay readability require human review in a rendered
   window/device; headless checks prove API/state/geometry logic only.
@@ -372,7 +378,7 @@ Android performance evidence.
 - Run/jump/dash/landing presentation remains the documented animation fallback
   described above.
 
-### 6.6 Android packaging and GitHub Actions CI (configured)
+### 6.6 Android packaging and GitHub Actions CI (verified in CI)
 
 - **Entry point:** `project.godot` sets
   `run/main_scene="res://scenes/character_playground.tscn"`. The original
@@ -416,9 +422,45 @@ Android performance evidence.
   **1,166 checks, 0 failures** with **9/9 completion sentinels**, both smoke
   tests print their PASS markers and exit 0, and legacy demo loads and exits 0
   after 120 frames. The workflow's static config verifier passes 40/40 checks.
-- **GitHub execution status:** to be filled from the actual GitHub Actions run
-  (commit SHA, run URL, test logs, artifact URL/size) once authentication and
-  push are available; no APK or CI success is claimed until then.
+- **GitHub Actions result (first green run):** commit
+  `cee9e57001529bb685eeda9da68dec1f7ee0f6db` on `main`, run
+  [`51780797760`](https://github.com/kntdec02/character-foundation/actions/runs/51780797760)
+  completed **success** on `ubuntu-24.04` with official Godot
+  `4.7.2.stable.official.ed1daf0bf`. CI logs: headless import check PASS
+  (exit 0); foundation suite **PASS: 1,166 checks, 0 failures** with **9/9
+  completion sentinels** (exit 0); player smoke `SMOKE: PASS player`;
+  playground smoke `SMOKE: PASS playground`; legacy `scenes/demo.tscn` ran 120
+  frames (exit 0) and loaded `res://scenes/demo.tscn`; config verifier
+  **40/40**; APK verifier **16/16**. The built APK is
+  `com.kntdec02.characterfoundation` version `1.1.0-foundation`, min SDK 24,
+  target SDK 36, signed with APK Signature Scheme v2+v3 using the generated CI
+  debug certificate (DN `CN=Godot, OU=Godot Engine, O=Stichting Godot, C=NL`,
+  certificate SHA-256
+  `2830ba390d4836e0e4e8120aaeb3eef73a530b30ba0352773ffb062bafc208e6`),
+  contains only `arm64-v8a` (including `libgodot_android.so`) and bundles
+  `AndroidManifest.xml`, `resources.arsc` and the project PCK; test/docs/tools
+  payload is excluded. `aapt2` reported a non-fatal prebuilt-template warning
+  that `com.godot.game:mipmap/themed_icon` (`anydpi-v26`) is missing; launcher
+  icon behavior needs device confirmation.
+- **Artifacts from that run:** `rosalie-character-foundation-android-debug`
+  ([artifact 17846399677](https://github.com/kntdec02/character-foundation/actions/runs/51780797760/artifacts/17846399677),
+  zip 48,668,451 bytes, expires 2027-01-24): APK
+  `rosalie-character-foundation-arm64-debug.apk`, **49,518,733 bytes**
+  (47.22 MiB), SHA-256
+  `04fef02e4fbac13a829cd0c15aab05587ba478df7c1b7dd508003c20862d2b92`;
+  `test-reports` ([artifact 17846990926](https://github.com/kntdec02/character-foundation/actions/runs/51780797760/artifacts/17846990926),
+  zip 12,460 bytes, expires 2027-01-08). GitHub artifact downloads require a
+  signed-in account and expire; re-run the workflow (`workflow_dispatch`) or
+  push to `main` to regenerate. Documentation/CI-summary follow-up commits
+  re-run the same workflow; check the repository Actions page for the latest
+  run.
+- **CI bring-up fixes:** the runner's prebuilt cmdline-tools made
+  `android-actions/setup-android@v3` fail while installing the removed `tools`
+  package, so the workflow invokes `sdkmanager` directly (with a 24.0 download
+  fallback); Godot rejected non-empty min/target SDK overrides with prebuilt
+  export, so they are empty (actual manifest 24/36 verified); and legacy
+  `aapt` exited non-zero on Godot's manifest `android:required` attribute, so
+  APK badging uses `aapt2` and accepts its `minSdkVersion` spelling.
 - **Physical Android playtest checklist (must be done by a human on device):**
   1. Install the debug APK on an ARM64 Android 10+ device (API 29+); allow
      unknown sources if side-loading.

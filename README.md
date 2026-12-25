@@ -95,15 +95,29 @@ manual morph layer in `scripts/FaceAnimator.gd`.
   in `docs/character-audit.md`.
 - **Export path:** `build/android/rosalie-character-foundation-arm64-debug.apk`
   (ignored by Git; use the workflow artifact).
+- **CI artifact (first green run, commit `cee9e57`):** [workflow run
+  51780797760](https://github.com/kntdec02/character-foundation/actions/runs/51780797760)
+  uploaded `rosalie-character-foundation-android-debug`
+  ([artifact](https://github.com/kntdec02/character-foundation/actions/runs/51780797760/artifacts/17846399677),
+  zip 48,668,451 bytes, expires 2027-01-24) containing
+  `rosalie-character-foundation-arm64-debug.apk` (**49,518,733 bytes /
+  47.22 MiB**, SHA-256
+  `04fef02e4fbac13a829cd0c15aab05587ba478df7c1b7dd508003c20862d2b92`)
+  plus the `test-reports` artifact. GitHub artifact downloads require a
+  signed-in account and expire; re-run the workflow (`workflow_dispatch`) to
+  regenerate. See `docs/character-audit.md` §6.6 for verified CI checks,
+  signature details and the physical-device checklist.
 
 ### Known limitations
 
 - No run/jump/dash/landing animation clips exist upstream; `Walk` with faster
   bounded playback and `Idle` are explicit fallbacks. No assets were invented.
-- No physical Android device or rendered GPU window was available to the
-  original implementation host, so visual quality, live IK appearance, touch
-  feel, real FPS/draw calls/memory and Mobile/Vulkan shader behavior require
-  device confirmation.
+- No physical Android device or rendered GPU window has tested the build yet
+  (CI builds and statically verifies the APK headlessly). Visual quality, live
+  IK appearance, touch feel, launcher/themed-icon behavior, real FPS/draw
+  calls/memory/thermal behavior and Mobile/Vulkan shader behavior require
+  device confirmation; CI `aapt2` also reports the prebuilt template's missing
+  `themed_icon` resource as a non-fatal warning.
 - Authored body, face, hair and outfit pieces are fused; only accessories
   truly swap. Body parameters are bounded shared-skeleton scaling, not body
   morphs. Facial morphs exist on the high-poly LOD only.
