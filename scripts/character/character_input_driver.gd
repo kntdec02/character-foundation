@@ -29,6 +29,7 @@ var _controller: CharacterController
 var _camera_rig: OrbitCameraRig
 var _last_world_direction: Vector3 = Vector3.ZERO
 var _last_speed: float = -1.0
+var _last_gait: StringName = &""
 var _had_move_intent: bool = false
 var _last_input_vector: Vector2 = Vector2.ZERO
 var _preset_index: int = 0
@@ -60,6 +61,8 @@ static func ensure_input_actions() -> void:
 	_add_joy_button_action(&"dash", JOY_BUTTON_B)
 	_add_key_action(&"run", KEY_SHIFT)
 	_add_joy_button_action(&"run", JOY_BUTTON_LEFT_SHOULDER)
+	_add_key_action(&"sprint", KEY_CTRL)
+	_add_joy_button_action(&"sprint", JOY_BUTTON_RIGHT_SHOULDER)
 	_add_key_action(&"camera_reset", KEY_R)
 	_add_joy_button_action(&"camera_reset", JOY_BUTTON_RIGHT_STICK)
 	_add_key_action(&"camera_preset_next", KEY_C)
@@ -106,6 +109,7 @@ func set_enabled(value: bool) -> void:
 		_controller.Stop()
 		_had_move_intent = false
 		_last_speed = -1.0
+		_last_gait = &""
 
 
 func _physics_process(delta: float) -> void:
@@ -117,23 +121,31 @@ func _physics_process(delta: float) -> void:
 	if input_vec.length_squared() > 0.0001:
 		world_direction = _camera_relative_direction(input_vec)
 	var run_pressed := Input.is_action_pressed(&"run")
+	var sprint_pressed := Input.is_action_pressed(&"sprint")
 	var config := _controller.movement_config
-	var speed := config.run_speed if run_pressed else config.walk_speed
+	var gait: StringName = CharacterController.GAIT_SPRINT if sprint_pressed \
+		else (CharacterController.GAIT_RUN if run_pressed else CharacterController.GAIT_WALK)
+	var speed := config.speed_for_gait(gait)
 	if world_direction.length_squared() > 0.0001:
+		var flat_direction := world_direction.normalized()
+		var throttle := clampf(world_direction.length(), 0.0, 1.0)
 		var changed := not _had_move_intent \
-			or _last_world_direction.dot(world_direction) < 0.9995 \
-			or absf(_last_speed - speed) > 0.001
+			or _last_world_direction.dot(flat_direction) < 0.9995 \
+			or absf(_last_speed - speed) > 0.001 \
+			or gait != _last_gait
 		if changed:
-			var result := _controller.Move(world_direction, speed)
+			var result := _controller.MoveWithGait(flat_direction, gait, throttle)
 			_log_result(&"move", result)
-			_last_world_direction = world_direction
+			_last_world_direction = flat_direction
 			_last_speed = speed
+			_last_gait = gait
 		_had_move_intent = true
 	elif _had_move_intent:
 		var result := _controller.Stop()
 		_log_result(&"stop", result)
 		_had_move_intent = false
 		_last_speed = -1.0
+		_last_gait = &""
 	if Input.is_action_just_pressed(&"jump"):
 		var result := _controller.Jump()
 		_log_result(&"jump", result)

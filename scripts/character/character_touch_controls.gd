@@ -391,13 +391,14 @@ func _physics_process(delta: float) -> void:
 		var world_direction := get_movement_direction_for_stick(_smoothed_intent)
 		var throttle := clampf(world_direction.length(), 0.0, 1.0)
 		var flat_direction := world_direction.normalized() if throttle > 0.0001 else Vector3.ZERO
-		var speed := _controller.movement_config.run_speed if _run_toggle else _controller.movement_config.walk_speed
+		var gait: StringName = CharacterController.GAIT_RUN if _run_toggle else CharacterController.GAIT_WALK
+		var speed := _controller.movement_config.speed_for_gait(gait)
 		var changed := not _had_move_intent \
 			or _last_world_direction.dot(flat_direction) < 0.999 \
 			or absf(_last_speed - speed) > 0.001 \
 			or absf(throttle - _last_throttle) > 0.01
 		if changed:
-			var move_result := _controller.Move(flat_direction * throttle, speed)
+			var move_result := _controller.MoveWithGait(flat_direction, gait, throttle)
 			_log_result(&"move", move_result)
 			_last_world_direction = flat_direction
 			_last_speed = speed

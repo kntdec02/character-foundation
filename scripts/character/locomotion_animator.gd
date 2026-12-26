@@ -25,7 +25,14 @@ signal fallback_used(kind: StringName)
 ## Speed at which the authored Walk cycle was authored (legacy controller).
 @export var walk_reference_speed: float = 1.0
 @export_range(0.5, 5.0, 0.05) var run_cycle_speed_scale: float = 2.15
+@export_range(0.5, 6.0, 0.05) var sprint_cycle_speed_scale: float = 2.6
 @export_range(0.2, 2.0, 0.05) var min_cycle_speed_scale: float = 0.65
+## Moving landings above this speed resume the walk cycle directly instead of
+## replaying the slow stationary Walk_Start clip.
+@export_range(0.1, 3.0, 0.05) var landing_move_resume_speed: float = 1.15
+## Momentum above this speed without move intent uses the authored stop clip
+## after landing; slower landings settle directly to Idle.
+@export_range(0.0, 2.0, 0.05) var landing_stop_threshold: float = 0.6
 @export_range(0.0, 1.0, 0.01) var start_blend: float = 0.12
 @export_range(0.0, 1.0, 0.01) var enter_move_blend: float = 0.12
 @export_range(0.0, 1.0, 0.01) var stop_blend: float = 0.15
@@ -38,7 +45,14 @@ var _walk_start_length: float = 0.467
 var _legacy_state_machine_removed: bool = false
 var _cycle_speed_scale: float = 1.0
 var _run_fallback_announced: bool = false
+var _sprint_fallback_announced: bool = false
 var _air_fallback_announced: bool = false
+var _last_has_intent: bool = false
+var _last_planar_speed: float = 0.0
+var _last_grounded: bool = true
+var _last_wants_run: bool = false
+var _last_wants_sprint: bool = false
+var _last_landing_kind: StringName = &"none"
 
 
 func setup(rig: CharacterRig) -> CharacterCommandResult:
@@ -75,43 +89,67 @@ func _clip_report() -> Array[String]:
 	return names
 
 
-func update_locomotion(delta: float, planar_speed: float, has_move_intent: bool, wants_run: bool, grounded: bool, _vertical_velocity: float) -> void:
+func update_locomotion(delta: float, planar_speed: float, has_move_intent: bool, wants_run: bool, grounded: bool, _vertical_velocity: float, landing_kind: StringName = &"none", wants_sprint: bool = false) -> void:
 	if _animation_player == null:
 		return
+	_last_has_intent = has_move_intent
+	_last_planar_speed = planar_speed
+	_last_grounded = grounded
+	_last_wants_run = wants_run
+	_last_wants_sprint = wants_sprint
+	_last_landing_kind = landing_kind
 	if not grounded:
 		if _state != State.AIR:
 			_enter_air()
 		_set_player_speed(1.0)
 		return
-	# Grounded after air.
+	# Grounded after air. A landing with real horizontal momentum continues the
+	# matching locomotion cycle; only a near-stationary start uses Walk_Start.
 	if _state == State.AIR:
 		if has_move_intent:
-			_enter_start()
+			if planar_speed > landing_move_resume_speed:
+				_enter_move(enter_move_blend)
+			else:
+				_enter_start()
+		elif planar_speed > landing_stop_threshold and _has_stop_clip():
+			_enter_stop()
 		else:
 			_enter_idle(idle_blend)
 	match _state:
 		State.IDLE:
-			if has_move_intent:
+			if has_move_intent and planar_speed > 0.04:
 				_enter_start()
 		State.START:
 			if not has_move_intent:
 				_enter_stop()
+			elif planar_speed <= 0.04:
+				_enter_idle(enter_move_blend)
 		State.MOVE:
 			if not has_move_intent:
 				_enter_stop()
+			elif planar_speed <= 0.04:
+				# Blocked against a wall while intent is still held: never keep
+				# walking in place or force a stop clip for zero momentum.
+				_enter_idle(enter_move_blend)
 		State.STOP:
-			if has_move_intent:
+			if has_move_intent and planar_speed > 0.04:
 				_enter_start()
 		State.AIR:
 			pass
-	_update_cycle_speed(planar_speed, wants_run, has_move_intent)
+	_update_cycle_speed(planar_speed, wants_run, has_move_intent, wants_sprint)
 
 
-func notify_landed(impact_speed: float) -> void:
+func _has_stop_clip() -> bool:
+	return _animation_player != null and (_animation_player.has_animation(stop_left_animation) or _animation_player.has_animation(stop_right_animation))
+
+
+func notify_landed(impact_speed: float, landing_kind: StringName = &"") -> void:
 	if _animation_player == null:
 		return
 	if _state != State.AIR:
 		return
+	if landing_kind != &"":
+		_last_landing_kind = landing_kind
 	if impact_speed > 2.0:
 		fallback_used.emit(&"landing_no_clip")
 
@@ -124,10 +162,10 @@ func _enter_start() -> void:
 		_enter_move()
 
 
-func _enter_move() -> void:
+func _enter_move(blend: float = -1.0) -> void:
 	if _animation_player.has_animation(walk_animation):
 		_set_state(State.MOVE)
-		_play(walk_animation, enter_move_blend)
+		_play(walk_animation, enter_move_blend if blend < 0.0 else blend)
 	else:
 		_enter_idle(idle_blend)
 
@@ -174,24 +212,38 @@ func _set_player_speed(value: float) -> void:
 		_animation_player.speed_scale = _cycle_speed_scale
 
 
-func _update_cycle_speed(planar_speed: float, wants_run: bool, _has_move_intent: bool) -> void:
+func _update_cycle_speed(planar_speed: float, wants_run: bool, _has_move_intent: bool, wants_sprint: bool = false) -> void:
 	if _state != State.MOVE:
 		if _state == State.START:
 			_set_player_speed(1.0)
 		elif _state == State.STOP or _state == State.IDLE:
 			_set_player_speed(1.0)
 		return
+	var max_scale := sprint_cycle_speed_scale if wants_sprint else run_cycle_speed_scale
 	var rate := planar_speed / maxf(walk_reference_speed, 0.01)
-	rate = clampf(rate, min_cycle_speed_scale, run_cycle_speed_scale)
+	rate = clampf(rate, min_cycle_speed_scale, max_scale)
 	_set_player_speed(rate)
 	if wants_run and planar_speed > walk_reference_speed * 1.35 and not _run_fallback_announced:
 		_run_fallback_announced = true
 		fallback_used.emit(&"run_walk_speed_scale")
+	if wants_sprint and planar_speed > walk_reference_speed * 3.6 and not _sprint_fallback_announced:
+		_sprint_fallback_announced = true
+		fallback_used.emit(&"sprint_walk_speed_scale")
 
 
 func _on_animation_finished(anim_name: StringName) -> void:
 	if anim_name == start_animation and _state == State.START:
-		_enter_move()
+		if not _last_grounded:
+			_enter_air()
+		elif not _last_has_intent:
+			if _last_planar_speed > landing_stop_threshold and _has_stop_clip():
+				_enter_stop()
+			else:
+				_enter_idle(idle_blend)
+		elif _last_planar_speed <= 0.04:
+			_enter_idle(enter_move_blend)
+		else:
+			_enter_move()
 	elif (anim_name == stop_left_animation or anim_name == stop_right_animation) and _state == State.STOP:
 		_enter_idle(idle_blend)
 
@@ -210,6 +262,12 @@ func _set_state(new_state: State) -> void:
 
 
 func force_idle() -> void:
+	_last_has_intent = false
+	_last_planar_speed = 0.0
+	_last_grounded = true
+	_last_wants_run = false
+	_last_wants_sprint = false
+	_last_landing_kind = &"none"
 	_enter_idle(0.1)
 	_set_player_speed(1.0)
 
@@ -228,6 +286,10 @@ func get_current_animation() -> StringName:
 
 func get_cycle_speed_scale() -> float:
 	return _cycle_speed_scale
+
+
+func get_last_landing_kind() -> StringName:
+	return _last_landing_kind
 
 
 func was_legacy_state_machine_removed() -> bool:

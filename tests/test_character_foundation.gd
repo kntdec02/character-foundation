@@ -244,6 +244,28 @@ func _action_log_contains(log_entries: Array, key: String, value: Variant) -> bo
 	return false
 
 
+func _spawn_test_box(body_name: String, center: Vector3, size: Vector3) -> StaticBody3D:
+	var body := StaticBody3D.new()
+	body.name = StringName(body_name)
+	body.collision_layer = 1
+	body.collision_mask = 0
+	var shape_node := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = size
+	shape_node.shape = box
+	body.add_child(shape_node)
+	world.add_child(body)
+	body.position = center
+	return body
+
+
+func _free_test_body(body: Node) -> void:
+	if body == null:
+		return
+	world.remove_child(body)
+	body.free()
+
+
 func _run() -> void:
 	_check(CharacterCommandResult.accepted(&"ok").status_name() == "accepted", "command result status names")
 	_check(CharacterCommandResult.clamped(&"x").status_name() == "clamped", "command result clamped name")
@@ -758,6 +780,99 @@ func _test_movement() -> void:
 	var landed := await _wait_until(func() -> bool: return player.is_on_floor() and player.get_state_name() == &"idle", 150)
 	_check(landed, "character lands and returns to grounded Idle")
 	_check(player.global_position.y < 0.2, "landed near floor height")
+	var idle_landing := player.get_last_landing()
+	_check(idle_landing.get("kind") == &"normal", "stationary jump lands as normal impact (got %s, reason: %s)" % [String(idle_landing.get("kind", &"")), String(idle_landing.get("reason", ""))])
+	_check(idle_landing.get("balance_state") == &"absorbing" or idle_landing.get("balance_state") == &"stable", "normal jump uses stable/absorbing balance, never unstable")
+	_check_close(float(idle_landing.get("control_scale", 0.0)), 1.0, 0.001, "normal jump keeps full movement control")
+	_check(player.get_locomotion().get_current_animation() == &"Idle", "stationary jump landing remains Idle (no Walk_Start stumble)")
+	_check(await _wait_until(func() -> bool: return player.get_balance_controller().get_state_name() == &"stable", 30), "normal landing absorption returns to stable")
+
+	# Repeated jump after a normal landing remains normal and stable.
+	var serial_before_repeat := player.get_ground_contact().landing_serial
+	_expect(player.Jump(), CharacterCommandResult.Status.ACCEPTED, &"jumped", "second jump after landing accepted")
+	var repeated_landed := await _wait_until(func() -> bool: return player.get_ground_contact().landing_serial > serial_before_repeat and player.is_grounded(), 150)
+	_check(repeated_landed and player.get_last_landing().get("kind") == &"normal", "repeated ordinary jump lands normally without accumulating stumble state")
+
+	# Walking landing resumes the Walk cycle directly at the measured speed.
+	await _reset_player()
+	_expect(player.MoveWithGait(Vector3(0, 0, 1), &"walk", 1.0), CharacterCommandResult.Status.ACCEPTED, &"move", "walk gait request accepted")
+	await _wait_until(func() -> bool: return player.get_locomotion().get_current_animation() == &"Walk" and player.get_horizontal_speed() > 1.2, 70)
+	var walk_serial := player.get_ground_contact().landing_serial
+	_expect(player.Jump(), CharacterCommandResult.Status.ACCEPTED, &"jumped", "walking jump accepted")
+	var walk_landed := await _wait_until(func() -> bool: return player.get_ground_contact().landing_serial > walk_serial and player.is_grounded(), 120)
+	_check(walk_landed, "walking jump lands")
+	_check(player.get_locomotion().get_current_animation() == &"Walk", "walking landing resumes Walk immediately instead of slow Walk_Start (got %s)" % String(player.get_locomotion().get_current_animation()))
+	_check(player.get_last_landing().get("kind") == &"normal" or player.get_last_landing().get("kind") == &"running", "walking jump has measured normal/running landing class")
+	_check(player.get_locomotion().get_cycle_speed_scale() > 1.15, "walking landing cycle rate matches measured walking speed (>1.15x)")
+
+	# Running landing keeps its momentum and run-rate cycle; no forced restart.
+	await _reset_player()
+	_expect(player.MoveWithGait(Vector3(0, 0, 1), &"run", 1.0), CharacterCommandResult.Status.ACCEPTED, &"move", "run gait request accepted")
+	await _wait_until(func() -> bool: return player.get_locomotion().get_current_animation() == &"Walk" and player.get_locomotion().get_cycle_speed_scale() > 1.7, 70)
+	var run_serial := player.get_ground_contact().landing_serial
+	_expect(player.Jump(), CharacterCommandResult.Status.ACCEPTED, &"jumped", "running jump accepted")
+	var run_landed := await _wait_until(func() -> bool: return player.get_ground_contact().landing_serial > run_serial and player.is_grounded(), 120)
+	_check(run_landed, "running jump lands")
+	_check(player.get_last_landing().get("kind") == &"running", "running jump classifies as running landing (got %s, reason: %s)" % [String(player.get_last_landing().get("kind", &"")), String(player.get_last_landing().get("reason", ""))])
+	_check(player.get_locomotion().get_current_animation() == &"Walk", "running landing resumes Walk immediately (no Walk_Start)")
+	_check(player.get_locomotion().get_cycle_speed_scale() > 1.8, "running landing cycle rate stays run-scaled (%.2fx)" % player.get_locomotion().get_cycle_speed_scale())
+	_check(player.get_horizontal_speed() > default_config.run_speed * 0.85, "running momentum is preserved through landing")
+	_check(player.get_gait_name() == &"run", "running landing keeps run gait while intent is held")
+	player.Stop()
+	await _wait_physics(12)
+
+	# Sprint gait is a public, data-driven speed above run.
+	await _reset_player()
+	_expect(player.MoveWithGait(Vector3(0, 0, 1), &"sprint", 1.0), CharacterCommandResult.Status.ACCEPTED, &"move", "sprint gait request accepted")
+	await _wait_physics(40)
+	_check(player.get_gait_name() == &"sprint", "sprint gait reported by controller")
+	_check(player.get_horizontal_speed() > default_config.run_speed + 0.5, "sprint exceeds run speed (%.2f m/s)" % player.get_horizontal_speed())
+	_check(player.get_locomotion().get_cycle_speed_scale() <= player.get_locomotion().sprint_cycle_speed_scale + 0.001, "sprint fallback stays within sprint cycle cap")
+	player.Stop()
+	await _wait_physics(8)
+
+	# Invalid gait/throttle validation.
+	_expect(player.MoveWithGait(Vector3(0, 0, 1), &"gallop", 1.0), CharacterCommandResult.Status.BLOCKED, &"invalid_gait", "MoveWithGait rejects unknown gait")
+	_expect(player.MoveWithGait(Vector3(0, 0, 1), &"walk", NAN), CharacterCommandResult.Status.BLOCKED, &"invalid_throttle", "MoveWithGait rejects NaN throttle")
+	_expect(player.MoveWithGait(Vector3(0, 0, 1), &"walk", 0.0), CharacterCommandResult.Status.BLOCKED, &"invalid_throttle", "MoveWithGait rejects zero throttle")
+	_expect(player.MoveWithGait(Vector3(0, 0, 1), &"walk", 2.0), CharacterCommandResult.Status.CLAMPED, &"throttle_clamped", "MoveWithGait clamps throttle above 1")
+	player.Stop()
+	await _wait_physics(4)
+
+	# Hard landing from a measured 2.6 m fall: bounded recovery, never a stumble.
+	await _reset_player()
+	var fall_serial := player.get_ground_contact().landing_serial
+	player.TeleportTo(Vector3(-3.0, 2.6, 6.5), 0.0)
+	var hard_landed := await _wait_until(func() -> bool: return player.get_ground_contact().landing_serial > fall_serial and player.is_grounded(), 120)
+	_check(hard_landed, "character falls and lands from 2.6 m")
+	var hard_info := player.get_last_landing()
+	_check(hard_info.get("kind") == &"hard", "2.6 m fall classifies hard from impact speed (got %s, %s)" % [String(hard_info.get("kind", &"")), String(hard_info.get("reason", ""))])
+	_check(float(hard_info.get("impact_speed", 0.0)) > default_config.landing_normal_impact, "hard landing impact measured above normal threshold")
+	_check(player.get_balance_controller().get_state_name() == &"recovering", "hard landing enters bounded recovering state")
+	_check(player.get_balance_controller().get_control_scale() < 1.0 and player.get_balance_controller().get_control_scale() >= default_config.hard_control_scale - 0.001, "hard landing applies configured partial control scale")
+	_check(player.get_locomotion().get_current_animation() == &"Idle", "hard landing without intent does not invent a Walk_Start stumble")
+	_check(await _wait_until(func() -> bool: return player.get_balance_controller().get_state_name() == &"stable", 40), "hard landing recovery expires normally")
+	_check_close(player.get_balance_controller().get_control_scale(), 1.0, 0.001, "control restored after hard landing recovery")
+
+	# Balance classification unit checks: slope is only unstable with measured
+	# hard/fast conditions; a normal jump on a steep-ish slope stays stable.
+	var balance := CharacterBalanceController.new(default_config)
+	var class_normal := balance.evaluate_landing(6.2, 0.0, 0.0)
+	_check(class_normal.get("kind") == &"normal" and balance.get_control_scale() == 1.0, "ordinary jump impact is normal with full control")
+	var class_slope_normal := balance.evaluate_landing(6.2, 3.2, 30.0)
+	_check(class_slope_normal.get("kind") == &"running", "ordinary running jump on a 30 degree slope is not automatically unstable")
+	var class_hard_slope := balance.evaluate_landing(8.6, 1.0, 30.0)
+	_check(class_hard_slope.get("kind") == &"unstable" and balance.get_state_name() == &"unstable", "hard impact on a steep slope is genuinely unstable")
+	_check(balance.get_control_scale() < 0.5, "unstable landing applies configured reduced control")
+	var class_extreme := balance.evaluate_landing(15.0, 0.0, 5.0)
+	_check(class_extreme.get("kind") == &"unstable", "extreme flat landing impact is unstable")
+	var class_soft := balance.evaluate_landing(1.2, 0.0, 0.0)
+	_check(class_soft.get("kind") == &"soft" and balance.get_state_name() == &"stable", "gentle contact is soft/stable")
+	_check(CharacterBalanceController.new(default_config).evaluate_landing(3.0, 1.4, 0.0).get("kind") == &"normal", "walking-speed low landing is normal, not unstable")
+	balance.evaluate_landing(15.0, 0.0, 0.0)
+	for i in 80:
+		balance.update(1.0 / 60.0, true)
+	_check(balance.get_state_name() == &"stable" and balance.get_control_scale() == 1.0 and balance.get_recovery_remaining() <= 0.0001, "balance recovery decays to stable with full control")
 
 	# Dash, active rejection, cooldown, retry.
 	await _reset_player()
@@ -871,6 +986,75 @@ func _test_movement() -> void:
 	steep_body.free()
 	await _wait_physics(4)
 
+	# Configurable grounded step-up: three 0.18 m risers (below 0.28 m limit)
+	# placed in free floor space. The capsule must climb them without jumping.
+	var stair_bodies: Array[StaticBody3D] = []
+	var stair_origin := Vector3(-7.0, 0.0, 5.0)
+	var stair_rise := 0.18
+	var stair_depth := 0.55
+	for step_index in 3:
+		var step_top := stair_rise * float(step_index + 1)
+		var step_center := stair_origin + Vector3(0.0, step_top * 0.5, stair_depth * (float(step_index) + 0.5))
+		stair_bodies.append(_spawn_test_box("TestStep%d" % step_index, step_center, Vector3(1.7, step_top, stair_depth)))
+	await _wait_physics(3)
+	await _reset_player()
+	player.TeleportTo(Vector3(stair_origin.x, 0.02, stair_origin.z - 0.75), 0.0)
+	await _wait_physics(6)
+	var step_count_before := player.get_step_up_count()
+	_expect(player.MoveWithGait(Vector3(0, 0, 1), &"walk", 1.0), CharacterCommandResult.Status.ACCEPTED, &"move", "Move toward test stairs accepted")
+	var climbed := await _wait_until(func() -> bool: return player.global_position.y > stair_rise * 2.5 + 0.02 and player.is_grounded(), 180)
+	_check(climbed, "character climbs 0.18 m steps via grounded step assist (y=%.3f, z=%.3f)" % [player.global_position.y, player.global_position.z])
+	_check(player.get_step_up_count() >= step_count_before + 2, "step events counted for climbed risers (%d)" % (player.get_step_up_count() - step_count_before))
+	_check(player.get_last_step_height() > stair_rise - 0.03 and player.get_last_step_height() <= default_config.step_height + 0.01, "measured step height is within configured step_height (%.3f)" % player.get_last_step_height())
+	player.Stop()
+	await _wait_physics(6)
+
+	# With step_height configured to 0 the same riser blocks movement.
+	await _reset_player()
+	player.TeleportTo(Vector3(stair_origin.x, 0.02, stair_origin.z - 0.75), 0.0)
+	await _wait_physics(6)
+	var no_step_cfg := default_config.duplicate(true) as CharacterMovementConfig
+	no_step_cfg.step_height = 0.0
+	_expect(player.ApplyMovementConfig(no_step_cfg), CharacterCommandResult.Status.ACCEPTED, &"config_applied", "step_height=0 config accepted")
+	var no_step_count := player.get_step_up_count()
+	_expect(player.Move(Vector3(0, 0, 1), 1.4), CharacterCommandResult.Status.ACCEPTED, &"move", "Move toward stairs with stepping disabled accepted")
+	await _wait_physics(55)
+	_check(player.get_step_up_count() == no_step_count and player.global_position.y < 0.1, "step_height=0 leaves riser blocking movement (y=%.3f)" % player.global_position.y)
+	player.Stop()
+	await _reset_player()
+	for stair_body in stair_bodies:
+		_free_test_body(stair_body)
+	await _wait_physics(3)
+
+	# Ledge coyote time: Jump accepted shortly after walking off a platform.
+	var ledge_body := _spawn_test_box("TestLedge", Vector3(7.0, 0.3, -6.0), Vector3(2.0, 0.6, 2.0))
+	await _wait_physics(3)
+	await _reset_player()
+	player.TeleportTo(Vector3(6.5, 0.62, -6.0), 0.0)
+	await _wait_physics(10)
+	_check(player.is_on_floor() and player.global_position.y > 0.55, "character stands on test ledge")
+	_expect(player.MoveWithGait(Vector3(1, 0, 0), &"run", 1.0), CharacterCommandResult.Status.ACCEPTED, &"move", "Move toward ledge edge accepted")
+	var off_ledge := await _wait_until(func() -> bool: return not player.is_on_floor(), 60)
+	_check(off_ledge, "character walks off ledge")
+	if off_ledge:
+		_expect(player.Jump(), CharacterCommandResult.Status.ACCEPTED, &"jumped", "coyote-time Jump accepted just after leaving ledge")
+		_check(player.get_physical_snapshot().get("gait") == &"airborne", "coyote jump enters airborne state")
+	player.Stop()
+	await _wait_until(func() -> bool: return player.is_on_floor(), 150)
+	_free_test_body(ledge_body)
+	await _reset_player()
+
+	# Wall block must not leave a walking cycle playing while controller is idle.
+	await _reset_player()
+	player.TeleportTo(Vector3(2.75, 0.02, 2.8), 0.0)
+	await _wait_physics(5)
+	_expect(player.Move(Vector3(0, 0, 1), 3.2), CharacterCommandResult.Status.ACCEPTED, &"move", "Move into wall for animation desync check accepted")
+	await _wait_physics(45)
+	_check(player.get_state_name() == &"idle", "blocked controller reports idle at wall")
+	_check(player.get_locomotion().get_current_animation() == &"Idle", "blocked controller also shows Idle (got %s)" % String(player.get_locomotion().get_current_animation()))
+	player.Stop()
+	await _wait_physics(6)
+
 	# Follow target.
 	await _reset_player()
 	_expect(player.Follow(null), CharacterCommandResult.Status.BLOCKED, &"invalid_target", "Follow rejects null target")
@@ -893,8 +1077,23 @@ func _test_movement() -> void:
 	var cfg := default_config.duplicate(true) as CharacterMovementConfig
 	cfg.walk_speed = NAN
 	cfg.run_speed = 0.01
+	cfg.sprint_speed = NAN
 	cfg.dash_speed = INF
 	cfg.terminal_fall_speed = NAN
+	cfg.coyote_time = -5.0
+	cfg.step_height = INF
+	cfg.landing_soft_impact = NAN
+	cfg.landing_normal_impact = INF
+	cfg.landing_hard_impact = NAN
+	cfg.unstable_landing_impact = INF
+	cfg.unstable_slope_degrees = NAN
+	cfg.unstable_slope_impact = INF
+	cfg.unstable_slope_speed = NAN
+	cfg.normal_recovery_time = INF
+	cfg.hard_recovery_time = NAN
+	cfg.unstable_recovery_time = -1.0
+	cfg.hard_control_scale = INF
+	cfg.unstable_control_scale = NAN
 	cfg.move_to_timeout = NAN
 	cfg.move_to_max_height_delta = INF
 	cfg.follow_stop_distance = 99.0
@@ -910,8 +1109,23 @@ func _test_movement() -> void:
 	var applied := player.movement_config
 	_check_close(applied.walk_speed, 1.4, 0.001, "NaN walk_speed falls back")
 	_check_close(applied.run_speed, 1.4, 0.001, "too-small run_speed clamped and lifted to walk_speed")
+	_check_close(applied.sprint_speed, 4.8, 0.001, "NaN sprint_speed falls back and stays above run_speed")
 	_check_close(applied.dash_speed, 7.5, 0.001, "infinite dash_speed falls back")
 	_check_close(applied.terminal_fall_speed, 35.0, 0.001, "terminal_fall_speed sanitized")
+	_check_close(applied.coyote_time, 0.0, 0.001, "negative coyote_time clamped to zero")
+	_check_close(applied.step_height, 0.28, 0.001, "infinite step_height falls back")
+	_check_close(applied.landing_soft_impact, 3.0, 0.001, "NaN landing_soft_impact falls back")
+	_check_close(applied.landing_normal_impact, 8.5, 0.001, "infinite landing_normal_impact falls back")
+	_check_close(applied.landing_hard_impact, 12.0, 0.001, "NaN landing_hard_impact falls back")
+	_check_close(applied.unstable_landing_impact, 14.0, 0.001, "infinite unstable_landing_impact falls back")
+	_check_close(applied.unstable_slope_degrees, 28.0, 0.001, "NaN unstable_slope_degrees falls back")
+	_check_close(applied.unstable_slope_impact, 8.0, 0.001, "infinite unstable_slope_impact falls back")
+	_check_close(applied.unstable_slope_speed, 2.5, 0.001, "NaN unstable_slope_speed falls back")
+	_check_close(applied.normal_recovery_time, 0.12, 0.001, "infinite normal_recovery_time falls back")
+	_check_close(applied.hard_recovery_time, 0.28, 0.001, "NaN hard_recovery_time falls back")
+	_check_close(applied.unstable_recovery_time, 0.0, 0.001, "negative unstable_recovery_time clamped to zero")
+	_check_close(applied.hard_control_scale, 0.65, 0.001, "infinite hard_control_scale falls back")
+	_check_close(applied.unstable_control_scale, 0.35, 0.001, "NaN unstable_control_scale falls back")
 	_check_close(applied.move_to_timeout, 12.0, 0.001, "move_to_timeout sanitized")
 	_check_close(applied.move_to_max_height_delta, 3.0, 0.001, "move_to_max_height_delta sanitized")
 	_check_close(applied.follow_stop_distance, 2.0, 0.001, "follow_stop_distance clamped")
@@ -1054,7 +1268,7 @@ func _test_camera() -> void:
 
 func _test_input_and_touch() -> void:
 	_section("Keyboard/mouse/gamepad adapter and multitouch controls")
-	for action in [&"jump", &"dash", &"run", &"camera_reset", &"camera_preset_next", &"toggle_debug"]:
+	for action in [&"jump", &"dash", &"run", &"sprint", &"camera_reset", &"camera_preset_next", &"toggle_debug"]:
 		_check(InputMap.has_action(action), "runtime InputMap action '%s' exists" % String(action))
 	for legacy in [&"forward", &"backward", &"left", &"right", &"look_left", &"look_right", &"look_up", &"look_down", &"gamepad_zoom_in", &"gamepad_zoom_out"]:
 		_check(InputMap.has_action(legacy), "legacy/input action '%s' remains available" % String(legacy))
@@ -1080,9 +1294,21 @@ func _test_input_and_touch() -> void:
 	Input.action_press(&"run")
 	await _wait_physics(4)
 	_check(player.get_locomotion().get_current_animation() == &"Walk" or player.get_locomotion().get_current_animation() == &"Walk_Start", "run modifier still uses Walk fallback")
+	Input.action_press(&"sprint")
+	await _wait_physics(36)
+	_check(player.get_gait_name() == &"sprint", "sprint action selects sprint gait through adapter")
+	_check(player.get_horizontal_speed() > default_config.run_speed + 0.3, "sprint action accelerates above run speed (%.2f m/s)" % player.get_horizontal_speed())
+	var sprint_logged := false
+	for entry in driver.get_action_log():
+		var logged_result: Dictionary = entry.get("result", {})
+		var logged_context: Dictionary = logged_result.get("context", {})
+		if entry.get("source") == "move" and logged_context.get("gait") == "sprint":
+			sprint_logged = true
+	_check(sprint_logged, "input driver logs gait-aware sprint MoveWithGait command")
+	Input.action_release(&"sprint")
 	Input.action_release(&"forward")
 	Input.action_release(&"run")
-	await _wait_physics(12)
+	await _wait_physics(28)
 	_check(player.get_horizontal_speed() < 0.1, "releasing forward stops movement")
 	_check(_action_log_contains(driver.get_action_log(), "source", "move"), "input driver logs move commands")
 	_check(_action_log_contains(driver.get_action_log(), "source", "stop"), "input driver logs stop commands")

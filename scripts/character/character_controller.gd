@@ -13,6 +13,9 @@ signal command_rejected(result: CharacterCommandResult)
 signal state_changed(state: StringName)
 signal jumped
 signal landed(impact_speed: float)
+signal landing_classified(info: Dictionary)
+signal balance_state_changed(state: StringName)
+signal stepped_up(height: float)
 signal dash_started(direction: Vector3)
 signal move_to_finished(result: CharacterCommandResult)
 signal follow_target_changed(target: Node3D)
@@ -21,6 +24,9 @@ const STATE_IDLE: StringName = &"idle"
 const STATE_MOVING: StringName = &"moving"
 const STATE_AIRBORNE: StringName = &"airborne"
 const STATE_DASHING: StringName = &"dashing"
+const GAIT_WALK: StringName = &"walk"
+const GAIT_RUN: StringName = &"run"
+const GAIT_SPRINT: StringName = &"sprint"
 
 @export var movement_config: CharacterMovementConfig
 @export var model_pivot_path: NodePath = ^"ModelPivot"
@@ -39,6 +45,7 @@ var _input_direction: Vector3 = Vector3.ZERO
 var _move_throttle: float = 0.0
 var _move_speed: float = 0.0
 var _move_active: bool = false
+var _move_gait: StringName = GAIT_WALK
 
 var _dash_timer: float = 0.0
 var _dash_cooldown_timer: float = 0.0
@@ -48,6 +55,13 @@ var _was_on_floor: bool = false
 var _airborne_from_jump: bool = false
 var _target_yaw: float = 0.0
 var _current_state: StringName = STATE_IDLE
+
+var _ground: CharacterGroundContact = CharacterGroundContact.new()
+var _balance: CharacterBalanceController = CharacterBalanceController.new()
+var _last_landing: Dictionary = {}
+var _last_balance_state: StringName = &"stable"
+var _step_count: int = 0
+var _last_step_height: float = 0.0
 
 var _move_to_active: bool = false
 var _move_to_target: Vector3 = Vector3.ZERO
@@ -88,6 +102,7 @@ func _bind_and_configure() -> void:
 		_base_capsule_height = capsule.height
 		_base_capsule_radius = capsule.radius
 	_character_height = _base_capsule_height
+	_balance.configure(movement_config)
 	_apply_config_properties()
 	_target_yaw = _model_pivot.rotation.y if _model_pivot != null else rotation.y
 	if _model_pivot != null:
@@ -97,7 +112,9 @@ func _bind_and_configure() -> void:
 		var setup_result := _locomotion.setup(_model_pivot)
 		if not setup_result.is_ok():
 			_emit_result(setup_result)
-	_was_on_floor = is_on_floor()
+	_ground.reset(is_on_floor(), global_position)
+	_was_on_floor = _ground.grounded
+	_last_balance_state = _balance.get_state_name()
 	_current_state = STATE_IDLE
 
 
@@ -106,6 +123,7 @@ func _apply_config_properties() -> void:
 	floor_snap_length = movement_config.floor_snap_length
 	up_direction = Vector3.UP
 	motion_mode = CharacterBody3D.MOTION_MODE_GROUNDED
+	_balance.configure(movement_config)
 	if _model_pivot != null:
 		_model_pivot.set_ground_collision_mask(movement_config.world_collision_mask)
 
@@ -125,7 +143,7 @@ func _physics_process(delta: float) -> void:
 	# and a second Jump() cannot consume stale floor contact.
 	var grounded_at_start := is_on_floor() and velocity.y <= 0.001
 	if grounded_at_start:
-		_coyote_timer = 0.1
+		_coyote_timer = movement_config.coyote_time
 	elif _coyote_timer > 0.0:
 		_coyote_timer = maxf(0.0, _coyote_timer - delta)
 
@@ -134,6 +152,8 @@ func _physics_process(delta: float) -> void:
 
 	var has_intent := false
 	var wants_run := false
+	var wants_sprint := false
+	var control_scale := _balance.get_control_scale() if grounded_at_start else 1.0
 	if _dash_timer > 0.0:
 		_dash_timer = maxf(0.0, _dash_timer - delta)
 		velocity.x = _dash_direction.x * movement_config.dash_speed
@@ -146,9 +166,12 @@ func _physics_process(delta: float) -> void:
 		var target_z := 0.0
 		if _move_active and _move_throttle > 0.0 and movement_config.can_move:
 			has_intent = true
-			target_x = _input_direction.x * _move_speed * _move_throttle
-			target_z = _input_direction.z * _move_speed * _move_throttle
-			wants_run = _move_speed > movement_config.walk_speed * 1.05
+			var target_speed := _move_speed * _move_throttle * control_scale
+			target_x = _input_direction.x * target_speed
+			target_z = _input_direction.z * target_speed
+			wants_run = _move_gait == GAIT_RUN or _move_gait == GAIT_SPRINT \
+				or (_move_gait != GAIT_WALK and _move_speed > movement_config.walk_speed * 1.05)
+			wants_sprint = _move_gait == GAIT_SPRINT and _move_speed > movement_config.run_speed * 1.05
 			if movement_config.face_movement_direction:
 				_set_facing_target_from_direction(_input_direction)
 		var current_planar := Vector2(velocity.x, velocity.z)
@@ -156,6 +179,8 @@ func _physics_process(delta: float) -> void:
 		var rate: float
 		if has_intent:
 			rate = movement_config.acceleration * (1.0 if grounded_at_start else movement_config.air_control)
+			if grounded_at_start:
+				rate *= control_scale
 		else:
 			rate = movement_config.deceleration * (1.0 if grounded_at_start else maxf(movement_config.air_control, 0.15))
 		var next_planar := current_planar.move_toward(target_planar, rate * delta)
@@ -169,32 +194,129 @@ func _physics_process(delta: float) -> void:
 
 	_enforce_restricted_zone(delta)
 	_rotate_visual_facing(delta)
-	var pre_move_vy := velocity.y
+	var pre_move_velocity := velocity
 	move_and_slide()
+	if grounded_at_start and has_intent and _dash_timer <= 0.0:
+		_try_step_up(pre_move_velocity)
 
-	var now_on_floor := is_on_floor()
-	if now_on_floor and not _was_on_floor:
-		var impact := absf(pre_move_vy)
-		landed.emit(impact)
+	_ground.update_contact(self, pre_move_velocity, delta)
+	var landed_now := _ground.just_landed
+	var landing_kind: StringName = &"none"
+	if landed_now:
+		var landing_horizontal := Vector2(pre_move_velocity.x, pre_move_velocity.z).length()
+		_last_landing = _balance.evaluate_landing(_ground.last_impact_speed, landing_horizontal, _ground.slope_degrees)
+		_last_landing["serial"] = _ground.landing_serial
+		landing_kind = _last_landing.get("kind", KIND_NONE_FALLBACK) as StringName
+		landed.emit(_ground.last_impact_speed)
+		landing_classified.emit(_last_landing)
 		if _locomotion != null:
-			_locomotion.notify_landed(impact)
-	if now_on_floor:
+			_locomotion.notify_landed(_ground.last_impact_speed, landing_kind)
+	else:
+		_balance.update(delta, _ground.grounded)
+	_sync_balance_signal()
+
+	if _ground.grounded:
 		_airborne_from_jump = false
-	_was_on_floor = now_on_floor
+	_was_on_floor = _ground.grounded
 
 	if _move_to_active:
 		_check_move_to_progress(delta)
 
 	var planar_speed := Vector2(velocity.x, velocity.z).length()
 	if _locomotion != null:
-		_locomotion.update_locomotion(delta, planar_speed, has_intent, wants_run, now_on_floor, velocity.y)
+		_locomotion.update_locomotion(delta, planar_speed, has_intent, wants_run, _ground.grounded, velocity.y, landing_kind, wants_sprint)
 	if _model_pivot != null:
 		_model_pivot.UpdateAutoLookTargets()
 
-	var new_state := _compute_state(now_on_floor)
+	var new_state := _compute_state(_ground.grounded)
 	if new_state != _current_state:
 		_current_state = new_state
 		state_changed.emit(_current_state)
+
+
+const KIND_NONE_FALLBACK: StringName = &"none"
+
+
+func _sync_balance_signal() -> void:
+	var current_balance := _balance.get_state_name()
+	if current_balance != _last_balance_state:
+		_last_balance_state = current_balance
+		balance_state_changed.emit(current_balance)
+
+
+func _try_step_up(pre_move_velocity: Vector3) -> bool:
+	## Collision-validated grounded step assist. The capsule is first swept up by
+	## step_height and forward over the riser; a downward ray confirms a walkable
+	## top no higher than the configured step. The final origin translation is
+	## only committed after all checks pass. Cost occurs only while a grounded
+	## movement intent is blocked by a wall.
+	if movement_config.step_height <= 0.001 or not is_on_floor():
+		return false
+	if _collision == null or not (_collision.shape is CapsuleShape3D):
+		return false
+	if _input_direction.length_squared() < 0.000001:
+		return false
+	var blocked_by_riser := false
+	var floor_cos := cos(floor_max_angle)
+	for i in get_slide_collision_count():
+		var collision := get_slide_collision(i)
+		if collision == null:
+			continue
+		var normal := collision.get_normal()
+		if normal.y < floor_cos - 0.001 and normal.y > -0.5:
+			blocked_by_riser = true
+			break
+	if not blocked_by_riser:
+		return false
+	var direction := Vector3(_input_direction.x, 0.0, _input_direction.z)
+	if direction.length_squared() < 0.000001:
+		return false
+	direction = direction.normalized()
+	var step_height := movement_config.step_height
+	var up_motion := Vector3.UP * (step_height + 0.01)
+	var start_xf := global_transform
+	if test_move(start_xf, up_motion):
+		return false
+	var raised := start_xf.translated(up_motion)
+	var forward_distance := maxf(_capsule_radius() + 0.04, movement_config.step_min_forward)
+	var forward_motion := direction * forward_distance
+	if test_move(raised, forward_motion):
+		return false
+	var stepped := raised.translated(forward_motion)
+	var space := get_world_3d().direct_space_state
+	if space == null:
+		return false
+	var ray_from := Vector3(stepped.origin.x, start_xf.origin.y + step_height + 0.03, stepped.origin.z)
+	var ray_to := Vector3(ray_from.x, start_xf.origin.y - 0.05, ray_from.z)
+	var ray_query := PhysicsRayQueryParameters3D.create(ray_from, ray_to, collision_mask)
+	ray_query.exclude = [get_rid()]
+	ray_query.collide_with_areas = false
+	var hit := space.intersect_ray(ray_query)
+	if hit.is_empty():
+		return false
+	var hit_normal: Vector3 = hit.get("normal", Vector3.UP)
+	if hit_normal.dot(up_direction) < floor_cos:
+		return false
+	var hit_position: Vector3 = hit.get("position", ray_to)
+	var ground_offset := _collision.position.y - (_collision.shape as CapsuleShape3D).height * 0.5
+	var candidate_y := hit_position.y - ground_offset
+	var rise := candidate_y - start_xf.origin.y
+	if rise <= 0.02 or rise > step_height + 0.01:
+		return false
+	var candidate := Vector3(stepped.origin.x, candidate_y + 0.001, stepped.origin.z)
+	if not _is_restricted_point(global_position) and _is_restricted_point(candidate):
+		return false
+	global_position = candidate
+	apply_floor_snap()
+	velocity.y = 0.0
+	# Preserve the planar velocity that existed before move_and_slide stopped
+	# against the riser; the step replaces that blocked portion of the move.
+	velocity.x = pre_move_velocity.x
+	velocity.z = pre_move_velocity.z
+	_step_count += 1
+	_last_step_height = rise
+	stepped_up.emit(rise)
+	return true
 
 
 func _compute_state(grounded: bool) -> StringName:
@@ -244,6 +366,7 @@ func _update_follow_target() -> void:
 	_input_direction = to_target.normalized()
 	_move_throttle = 1.0
 	_move_speed = minf(movement_config.walk_speed, movement_config.run_speed)
+	_move_gait = GAIT_WALK
 	_move_active = true
 
 
@@ -269,6 +392,7 @@ func _update_move_to(delta: float) -> void:
 	_input_direction = to_target / distance
 	_move_throttle = 1.0
 	_move_speed = minf(_move_speed, movement_config.run_speed)
+	_move_gait = GAIT_RUN if _move_speed > movement_config.walk_speed * 1.05 else GAIT_WALK
 	_move_active = true
 
 
@@ -295,6 +419,7 @@ func _clear_move_intent() -> void:
 	_move_active = false
 	_move_throttle = 0.0
 	_input_direction = Vector3.ZERO
+	_move_gait = GAIT_WALK
 
 
 func _cancel_move_to_if_any(reason: StringName, message: String) -> void:
@@ -317,23 +442,54 @@ func Move(direction: Vector3, speed: float = -1.0) -> CharacterCommandResult:
 	if not is_finite(speed):
 		return _finish(CharacterCommandResult.blocked(&"invalid_speed", "Move speed must be finite."))
 	var planar := Vector3(direction.x, 0.0, direction.z)
-	var magnitude := planar.length()
-	if magnitude < 0.000001:
+	if planar.length() < 0.000001:
 		return _finish(CharacterCommandResult.blocked(&"invalid_direction", "Move direction must have a non-zero horizontal component."))
 	if is_equal_approx(speed, -1.0):
 		speed = movement_config.walk_speed
 	if speed < 0.0:
 		return _finish(CharacterCommandResult.blocked(&"invalid_speed", "Move speed must not be negative."))
+	var gait := GAIT_RUN if speed > movement_config.walk_speed * 1.05 else GAIT_WALK
+	return _request_move(direction, speed, gait, 1.0, movement_config.run_speed, false)
+
+
+func MoveWithGait(direction: Vector3, gait: StringName = GAIT_WALK, throttle: float = 1.0) -> CharacterCommandResult:
+	## Gait-aware movement request used by input adapters. Unlike Move(), which
+	## keeps its historical run-speed cap, this supports walk, run and sprint
+	## speeds from the movement config. Direction carries screen/world direction;
+	## throttle [0, 1] is the shared analog magnitude.
+	if not movement_config.can_move:
+		return _finish(CharacterCommandResult.unsupported(&"movement_disabled", "Movement is disabled in this configuration."))
+	if not direction.is_finite():
+		return _finish(CharacterCommandResult.blocked(&"invalid_direction", "Move direction must be finite."))
+	if not is_finite(throttle):
+		return _finish(CharacterCommandResult.blocked(&"invalid_throttle", "Move throttle must be finite."))
+	if throttle <= 0.0:
+		return _finish(CharacterCommandResult.blocked(&"invalid_throttle", "Move throttle must be greater than zero."))
+	if gait != GAIT_WALK and gait != GAIT_RUN and gait != GAIT_SPRINT:
+		return _finish(CharacterCommandResult.blocked(&"invalid_gait", "Gait must be 'walk', 'run' or 'sprint'.", {"gait": String(gait)}))
+	var clamped_throttle := clampf(throttle, 0.0, 1.0)
+	var speed := movement_config.speed_for_gait(gait)
+	return _request_move(direction, speed, gait, clamped_throttle, speed, clamped_throttle != throttle)
+
+
+func _request_move(direction: Vector3, speed: float, gait: StringName, throttle_scale: float, max_move_speed: float, throttle_was_clamped: bool) -> CharacterCommandResult:
+	var planar := Vector3(direction.x, 0.0, direction.z)
+	var magnitude := planar.length()
+	if magnitude < 0.000001:
+		return _finish(CharacterCommandResult.blocked(&"invalid_direction", "Move direction must have a non-zero horizontal component."))
 	var status := CharacterCommandResult.accepted(&"move", "Movement intent updated.")
-	if magnitude > 1.0:
+	if throttle_was_clamped:
+		status = CharacterCommandResult.clamped(&"throttle_clamped", "Move throttle clamped to [0, 1].", {"throttle": throttle_scale})
+	if magnitude > 1.0 and status.status == CharacterCommandResult.Status.ACCEPTED:
 		status = CharacterCommandResult.clamped(&"direction_clamped", "Move direction magnitude clamped to 1.", {"throttle": 1.0})
 	planar = planar / magnitude
-	var throttle := minf(magnitude, 1.0)
-	var max_move_speed := movement_config.run_speed
+	var throttle := minf(magnitude, 1.0) * throttle_scale
+	if throttle <= 0.000001:
+		return _finish(CharacterCommandResult.blocked(&"invalid_throttle", "Move throttle must be greater than zero."))
 	if speed > max_move_speed:
 		speed = max_move_speed
 		if status.status == CharacterCommandResult.Status.ACCEPTED:
-			status = CharacterCommandResult.clamped(&"speed_limited", "Move speed capped at run speed %.2f m/s." % max_move_speed, {"speed": speed})
+			status = CharacterCommandResult.clamped(&"speed_limited", "Move speed capped at %.2f m/s." % max_move_speed, {"speed": speed})
 	# Restricted-zone look-ahead. Leaving a zone remains possible.
 	var probe := maxf(0.35, _capsule_radius() * 1.15)
 	var next_point := global_position + planar * probe
@@ -344,12 +500,11 @@ func Move(direction: Vector3, speed: float = -1.0) -> CharacterCommandResult:
 	_input_direction = planar
 	_move_throttle = throttle
 	_move_speed = speed
+	_move_gait = gait
 	_move_active = speed > 0.0 and throttle > 0.0
 	if movement_config.face_movement_direction:
 		_set_facing_target_from_direction(planar)
-	if not status.is_ok():
-		return _finish(status)
-	status.context = {"direction": planar, "speed": speed, "throttle": throttle}
+	status.context = {"direction": planar, "speed": speed, "throttle": throttle, "gait": String(gait)}
 	return _finish(status)
 
 
@@ -388,8 +543,11 @@ func Jump() -> CharacterCommandResult:
 	velocity.y = launch
 	_dash_timer = 0.0
 	_coyote_timer = 0.0
+	_ground.mark_airborne()
 	_was_on_floor = false
 	_airborne_from_jump = true
+	_balance.begin_airborne()
+	_sync_balance_signal()
 	jumped.emit()
 	return _finish(CharacterCommandResult.accepted(&"jumped", "Jump launched.", {"launch_speed": launch, "height": movement_config.jump_height}))
 
@@ -497,6 +655,7 @@ func MoveTo(target_position: Vector3, speed: float = -1.0) -> CharacterCommandRe
 	_input_direction = Vector3(planned.x - global_position.x, 0.0, planned.z - global_position.z).normalized()
 	_move_throttle = 1.0
 	_move_speed = speed
+	_move_gait = GAIT_RUN if speed > movement_config.walk_speed * 1.05 else GAIT_WALK
 	_move_active = true
 	if movement_config.face_movement_direction:
 		_set_facing_target_from_direction(_input_direction)
@@ -548,6 +707,10 @@ func TeleportTo(target_position: Vector3, yaw_degrees: float = NAN) -> Character
 	_was_on_floor = false
 	_airborne_from_jump = false
 	_coyote_timer = 0.0
+	_ground.reset(false, target_position)
+	_balance.reset()
+	_sync_balance_signal()
+	_last_landing = {}
 	if is_finite(yaw_degrees):
 		_target_yaw = deg_to_rad(yaw_degrees)
 		if _model_pivot != null:
@@ -650,6 +813,75 @@ func is_dashing() -> bool:
 
 func get_character_height() -> float:
 	return _character_height
+
+
+func get_gait_name() -> StringName:
+	if _current_state == STATE_DASHING:
+		return &"dash"
+	if _current_state == STATE_AIRBORNE:
+		return &"airborne"
+	if _move_active and _move_throttle > 0.0 and movement_config.can_move:
+		if _move_gait == GAIT_SPRINT and _move_speed > movement_config.run_speed * 1.05:
+			return GAIT_SPRINT
+		if _move_gait == GAIT_RUN or _move_speed > movement_config.walk_speed * 1.05:
+			return GAIT_RUN
+		return GAIT_WALK
+	if get_horizontal_speed() > 0.05:
+		return &"decelerating"
+	return &"idle"
+
+
+func get_ground_contact() -> CharacterGroundContact:
+	return _ground
+
+
+func get_balance_controller() -> CharacterBalanceController:
+	return _balance
+
+
+func get_last_landing() -> Dictionary:
+	return _last_landing.duplicate(true)
+
+
+func is_grounded() -> bool:
+	return _ground.grounded
+
+
+func get_step_up_count() -> int:
+	return _step_count
+
+
+func get_last_step_height() -> float:
+	return _last_step_height
+
+
+func get_physical_snapshot() -> Dictionary:
+	## Optional diagnostics/telemetry snapshot. Not called in the physics hot
+	## path; allocating the dictionary here is intentional and bounded.
+	return {
+		"state": _current_state,
+		"gait": get_gait_name(),
+		"grounded": _ground.grounded,
+		"just_landed": _ground.just_landed,
+		"floor_normal": _ground.floor_normal,
+		"slope_degrees": _ground.slope_degrees,
+		"air_time": _ground.air_time,
+		"impact_speed": _ground.last_impact_speed,
+		"horizontal_speed": get_horizontal_speed(),
+		"vertical_speed": velocity.y,
+		"move_intent": _move_active,
+		"move_gait": _move_gait,
+		"move_throttle": _move_throttle,
+		"landing_kind": _last_landing.get("kind", &"none"),
+		"landing_reason": _last_landing.get("reason", ""),
+		"balance_state": _balance.get_state_name(),
+		"balance_control_scale": _balance.get_control_scale(),
+		"balance_compression": _balance.get_compression(),
+		"recovery_remaining": _balance.get_recovery_remaining(),
+		"step_up_count": _step_count,
+		"last_step_height": _last_step_height,
+		"coyote_remaining": _coyote_timer,
+	}
 
 
 func get_model_pivot() -> CharacterRig:
