@@ -4,7 +4,29 @@ Branch: `feature/character-foundation`. Built on foundation tip `7cc50dc`.
 Application ID: `com.kntdec02.characterfoundation`.
 Android version: `1.2.0-mode5`, version code `2` (incremented to identify this build).
 
-Build commit, CI run and APK artifact: pending the integrated build.
+## Build delivery record (2026-12-26)
+
+- Branch: `feature/character-foundation` (based on `7cc50dc`; build commit
+  `5177a1d3243e3f0ffa198b9e5987a15dfb768c5f`).
+- CI: [run 51873511048](https://github.com/kntdec02/character-foundation/actions/runs/51873511048)
+  — **success** (1m15s), `workflow_dispatch`.
+- APK artifact: `rosalie-character-foundation-android-debug` on that run
+  ([artifact 17882313262](https://github.com/kntdec02/character-foundation/actions/runs/51873511048/artifacts/17882313262),
+  ZIP 48,739,038 bytes, digest `sha256:3238042974501677540233a4a6ba63ef2632a55428a7d0e0eda37f48b8351246`);
+  the ZIP contains `rosalie-character-foundation-arm64-debug.apk` and its
+  `.sha256` file.
+- APK: `49,593,502` bytes, SHA-256
+  `1407f4fd0d4b06f7516f97e2a7027ac5096027e17d365fd628ca54dc8890ec0b`.
+- Verified by `aapt2`/`apksigner`/`tools/ci/verify_apk.py`: package
+  `com.kntdec02.characterfoundation`, version code `2`, version name
+  `1.2.0-mode5`, `arm64-v8a` only, valid v2/v3 signatures, debug signer
+  `CN=Godot, OU=Godot Engine, O=Stichting Godot, C=NL`.
+- CI passed static project checks 40/40, clean headless import, foundation
+  **1,633 checks / 0 failures / 12/12 sentinels**, startup write/read/invalid
+  phases, player/playground/legacy smoke tests, and APK payload verification.
+- Test logs and APK verification reports: `test-reports` artifact (13,862 bytes,
+  artifact 17882434201). Persistent debug-signing Actions secrets were not
+  configured, so this run used an ephemeral debug certificate.
 
 ## Rendering decision
 
@@ -77,9 +99,9 @@ containers are passed through to native handling; this UI currently has none.
 - Fresh-process persistence: write, read and malformed-save startup phases pass
   in an isolated user-data directory.
 - Player, playground and legacy-demo smoke logs pass error/sentinel checks;
-  static project configuration passes 40/40. The local Android-hosted Linux
-  editor import completes but logs missing `libfontconfig` support; hosted CI
-  must supply the clean editor-import result.
+  static project configuration passes 40/40. Hosted CI's headless editor
+  import passed cleanly; the local Android-hosted Linux editor import logs
+  missing `libfontconfig` support, which is specific to this local host.
 - Tests exercise rendering classification, source/outline preservation, cached
   tint updates, visibility groups/LOD pairs/surface concealment, accessory gates,
   validation, JSON save/load, reset and startup restoration.

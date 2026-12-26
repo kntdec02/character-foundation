@@ -317,6 +317,15 @@ playtest is still required before claiming visual/touch/layout defects resolved.
   `1.2.0-mode5` identifies this integrated build. CI uses the existing Android
   workflow, now requiring the updated suite and startup checks.
 
+- Pushed build commit `5177a1d3243e3f0ffa198b9e5987a15dfb768c5f` and dispatched
+  CI run [51873511048](https://github.com/kntdec02/character-foundation/actions/runs/51873511048),
+  which passed in 1m15s. The run verified project configuration 40/40, clean
+  import, the 1,633-check suite, fresh-process persistence, smoke tests and APK
+  manifest/signature/ARM64 payload. Artifact
+  `rosalie-character-foundation-android-debug` (artifact 17882313262) contains
+  the APK (SHA-256 `1407f4fd0d4b06f7516f97e2a7027ac5096027e17d365fd628ca54dc8890ec0b`).
+  The build used an ephemeral debug signing certificate.
+
 Delivery record and device acceptance checklist: [Mode 5 mobile delivery](mode5-mobile-delivery.md).
 Physical GPU, finger ergonomics and sustained Android performance remain to be
 verified with this APK, separately from the confirmed diagnostic Mode 5 test.

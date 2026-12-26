@@ -649,6 +649,18 @@ zoom/collision, look-at, pose guards, IK, body limits, morphs and performance
 contracts still pass. No replacement controller, skeleton or animation system
 was introduced. There are still no authored run/jump/dash/landing clips.
 
+Hosted CI run
+[51873511048](https://github.com/kntdec02/character-foundation/actions/runs/51873511048)
+passed for build commit `5177a1d3243e3f0ffa198b9e5987a15dfb768c5f`: project checks
+40/40, clean editor import, 1,633-check suite with 12/12 sentinels, isolated
+startup write/read/invalid processes, all smoke tests, signed ARM64 debug export
+and `aapt2`/`apksigner`/payload verification. The APK package is
+`com.kntdec02.characterfoundation`, version `1.2.0-mode5` (code 2), SHA-256
+`1407f4fd0d4b06f7516f97e2a7027ac5096027e17d365fd628ca54dc8890ec0b`.
+The CI debug certificate is ephemeral because persistent signing secrets are
+not configured, so an in-place update over an earlier differently signed build
+is not guaranteed.
+
 See [integrated delivery](mode5-mobile-delivery.md) for the build record,
 architecture decisions, performance limits and physical-device checklist.
 The diagnostic result does not substitute for visual/touch/performance testing
