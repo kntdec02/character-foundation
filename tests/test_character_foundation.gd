@@ -318,9 +318,10 @@ func _run() -> void:
 	await _test_performance()
 	await _test_ui_and_debug()
 	await _test_mobile_panel_gestures()
+	await _test_universal_definitions()
 	await _test_cleanup_checks()
-	if _check(_completed_sections == 12, "all 12 test sections reached their completion sentinel without a runtime abort (%d/12)" % _completed_sections):
-		print("SENTINELS: 12/12 test sections reached their completion sentinel.")
+	if _check(_completed_sections == 13, "all 13 test sections reached their completion sentinel without a runtime abort (%d/13)" % _completed_sections):
+		print("SENTINELS: 13/13 test sections reached their completion sentinel.")
 	_finish()
 
 
@@ -677,6 +678,7 @@ func _test_movement() -> void:
 	var in_walk := await _wait_until(func() -> bool: return player.get_locomotion().get_current_animation() == &"Walk" and player.get_locomotion().get_cycle_speed_scale() > 1.5, 60)
 	_check(in_walk, "Walk_Start blends into Walk with faster cycle scale while holding run intent")
 	_check(player.get_locomotion().get_cycle_speed_scale() > 1.5, "run fallback increases Walk playback rate (%.2fx)" % player.get_locomotion().get_cycle_speed_scale())
+	_check(rig.GetJointViolations().is_empty(), "Rosalie Walk cycle stays inside configured anatomical guardrails")
 	_check(player.get_locomotion().has_authored_run_clip() == false and player.get_locomotion().has_authored_jump_clip() == false, "missing run/jump clips reported honestly")
 	_expect(player.Stop(), CharacterCommandResult.Status.ACCEPTED, &"stopped", "Stop clears movement intent")
 	var stopped := await _wait_until(func() -> bool: return player.get_horizontal_speed() < 0.05 and player.get_locomotion().get_current_animation() == &"Idle", 90)
@@ -1602,7 +1604,7 @@ func _test_rig() -> void:
 		_check(profiles.has(expected), "joint profile '%s' exists" % String(expected))
 	_check(not profiles.has(&"Thigh.L") and not profiles.has(&"Thigh.R"), "profiles use authored bone names Tigh.L/Tigh.R")
 	var head_profile := profiles[&"Head"] as JointProfile
-	_check(head_profile.mode == JointProfile.Mode.SWING_TWIST and is_equal_approx(head_profile.swing_limit_degrees, 45.0) and is_equal_approx(head_profile.twist_limit_degrees, 35.0), "Head default swing/twist limits 45/35")
+	_check(head_profile.mode == JointProfile.Mode.SWING_TWIST and is_equal_approx(head_profile.swing_limit_degrees, 45.0) and is_equal_approx(head_profile.twist_limit_degrees, 55.0), "Head default swing/twist limits 45/55")
 	var shin_profile := profiles[&"Shin.L"] as JointProfile
 	_check(shin_profile.mode == JointProfile.Mode.HINGE and is_equal_approx(shin_profile.hinge_min_degrees, -15.0) and is_equal_approx(shin_profile.hinge_max_degrees, 140.0), "Shin hinge limits -15/140")
 	_check(rig.GetTotalClampCount() == 0, "baseline animation produces no guardrail clamps at spawn")
@@ -1690,7 +1692,7 @@ func _test_rig() -> void:
 	_check(is_equal_approx(head_profile.swing_limit_degrees, 180.0) and is_equal_approx(head_profile.twist_limit_degrees, 0.0), "SetJointLimit applied clamped values")
 	_expect(rig.SetJointLimit(&"Head", INF), CharacterCommandResult.Status.BLOCKED, &"invalid_limit", "SetJointLimit rejects infinite limit")
 	_check(is_equal_approx(head_profile.swing_limit_degrees, 180.0), "rejected SetJointLimit leaves previous limit")
-	_expect(rig.SetJointLimit(&"Head", 45.0, 35.0), CharacterCommandResult.Status.ACCEPTED, &"joint_limit_set", "SetJointLimit restores Head limits")
+	_expect(rig.SetJointLimit(&"Head", 45.0, 55.0), CharacterCommandResult.Status.ACCEPTED, &"joint_limit_set", "SetJointLimit restores Head limits")
 	_expect(rig.SetJointLimit(&"Shin.L", NAN, NAN, 100.0, 20.0), CharacterCommandResult.Status.BLOCKED, &"invalid_limit", "SetJointLimit rejects max below min")
 	_check(is_equal_approx(shin_profile.hinge_min_degrees, -15.0) and is_equal_approx(shin_profile.hinge_max_degrees, 140.0), "invalid hinge edit leaves limits unchanged")
 	_expect(rig.SetJointLimit(&"Shin.L", NAN, NAN, -180.0, 180.0), CharacterCommandResult.Status.ACCEPTED, &"joint_limit_set", "SetJointLimit accepts hinge range")
@@ -3676,6 +3678,277 @@ func _test_mobile_panel_gestures() -> void:
 	ui.call("_set_ui_visible", true)
 	ui.call("_set_panel_collapsed", false)
 	await _wait_process(2)
+	_section_done()
+
+
+func _test_universal_definitions() -> void:
+	_section("Universal definitions, Scout mannequin, mapping, switching and diagnostics")
+	await _reset_player()
+	var rosalie_def: CharacterDefinition = player.get_character_definition()
+	if _check(rosalie_def != null, "Rosalie controller resolves a CharacterDefinition"):
+		_expect(rosalie_def.validate(), CharacterCommandResult.Status.ACCEPTED, &"definition_valid", "Rosalie definition validates")
+		_check(rosalie_def.character_id == &"rosalie_blackwood" and rosalie_def.supports_appearance and rosalie_def.apply_authored_material_fix, "Rosalie definition preserves identity and appearance capabilities")
+		_check(rosalie_def.visual_scene != null and rosalie_def.visual_scene.resource_path == "res://scenes/rosalie_blackwood.tscn", "Rosalie definition references the authored visual scene")
+		_check(is_equal_approx(rosalie_def.height_m, 1.72) and is_equal_approx(rosalie_def.capsule_height, 1.72) and is_equal_approx(rosalie_def.capsule_radius, 0.3), "Rosalie definition carries body/collision dimensions")
+		_check(rosalie_def.movement_config != null and is_equal_approx(rosalie_def.movement_config.run_speed, default_config.run_speed), "Rosalie definition carries movement configuration")
+		_check(rosalie_def.get_bone_name(&"thigh_left") == &"Tigh.L" and rosalie_def.get_bone_name(&"upper_arm_left") == &"Upper_Arm.L" and rosalie_def.get_bone_name(&"foot_right") == &"Foot.R", "Rosalie semantic bone roles map to authored bones")
+		_check(rosalie_def.get_animation_clip(&"idle") == &"Idle" and rosalie_def.get_animation_clip(&"walk") == &"Walk" and rosalie_def.get_animation_clip(&"run", &"") == &"", "Rosalie definition maps authored clips and leaves optional clips absent")
+		var rdiag := rig.get_definition_diagnostics()
+		_check((rdiag.get("missing_roles", []) as Array).is_empty(), "Rosalie mapping has no missing required roles")
+		_check((rdiag.get("mapping_errors", []) as Array).is_empty(), "Rosalie rig reports no definition mapping errors")
+		var rcounts: Array = rdiag.get("skeleton_bone_counts", []) as Array
+		_check(rcounts.size() == 2 and int(rcounts[0]) == 141 and int(rcounts[1]) == 141, "Rosalie definition maps both 141-bone skeletons")
+		var rclips: Dictionary = rdiag.get("clips", {}) as Dictionary
+		_check(bool((rclips.get("idle", {}) as Dictionary).get("available", false)) and bool((rclips.get("walk", {}) as Dictionary).get("available", false)), "Rosalie mapped clips resolve in its AnimationPlayer")
+		var profiles := rig.get_joint_profiles()
+		var head_profile := profiles.get(&"Head") as JointProfile
+		var elbow_profile := profiles.get(&"Lower_Arm.L") as JointProfile
+		_check(head_profile != null and is_equal_approx(head_profile.swing_limit_degrees, 45.0) and is_equal_approx(head_profile.twist_limit_degrees, 55.0) and not head_profile.auto_twist_axis, "Rosalie Head profile keeps fixed axis with mode5-preserving twist margin")
+		_check(elbow_profile != null and elbow_profile.mode == JointProfile.Mode.HINGE and is_equal_approx(elbow_profile.hinge_min_degrees, -10.0) and is_equal_approx(elbow_profile.hinge_max_degrees, 135.0), "Rosalie elbow hinge profile matches legacy limits")
+		_check(head_profile != null and head_profile.role == &"head", "Rosalie joint profiles use semantic roles")
+		_check(not player.get_locomotion().has_authored_run_clip() and not player.get_locomotion().has_authored_jump_clip(), "Rosalie authored-clip absence remains reported honestly")
+
+		# Definition validation catches structural errors; sanitization bounds values.
+		var bad_roles := rosalie_def.sanitized_copy()
+		bad_roles.bone_roles.erase(&"head")
+		_expect(bad_roles.validate(), CharacterCommandResult.Status.BLOCKED, &"missing_bone_role", "definition validation rejects a missing required role")
+		var bad_clips := rosalie_def.sanitized_copy()
+		bad_clips.animation_clips.erase(&"idle")
+		_expect(bad_clips.validate(), CharacterCommandResult.Status.BLOCKED, &"missing_animation_mapping", "definition validation rejects missing idle/walk mapping")
+		var bad_schema := rosalie_def.sanitized_copy()
+		bad_schema.schema_version = 99
+		_expect(bad_schema.validate(), CharacterCommandResult.Status.BLOCKED, &"unsupported_schema", "definition validation rejects unknown schema versions")
+		var dup_roles := rosalie_def.sanitized_copy()
+		dup_roles.bone_roles[&"neck"] = dup_roles.bone_roles[&"head"]
+		_expect(dup_roles.validate(), CharacterCommandResult.Status.BLOCKED, &"duplicate_bone_mapping", "definition validation rejects duplicate role-to-bone mappings")
+		var cleaned := rosalie_def.sanitized_copy()
+		cleaned.height_m = NAN
+		cleaned.capsule_radius = -3.0
+		cleaned.run_cycle_speed_scale = INF
+		cleaned.bone_roles[&"head"] = "   "
+		cleaned = cleaned.sanitized_copy()
+		_check(is_finite(cleaned.height_m) and is_equal_approx(cleaned.height_m, 1.72), "definition sanitizer restores non-finite height")
+		_check(cleaned.capsule_radius >= 0.15 and is_finite(cleaned.run_cycle_speed_scale), "definition sanitizer bounds dimensions and cycle scales")
+		_check(not cleaned.has_bone_role(&"head"), "definition sanitizer drops blank role mappings")
+
+	var scout_def := load("res://data/characters/scout_mannequin.tres") as CharacterDefinition
+	if not _check(scout_def != null, "Scout CharacterDefinition resource loads"):
+		_section_done()
+		return
+	_expect(scout_def.validate(), CharacterCommandResult.Status.ACCEPTED, &"definition_valid", "Scout definition validates")
+	_check(scout_def.character_id == &"scout_mannequin" and not scout_def.supports_appearance and not scout_def.apply_authored_material_fix, "Scout definition selects its own capabilities")
+	_check(scout_def.visual_scene != null and scout_def.visual_scene.resource_path == "res://scenes/scout_mannequin.tscn", "Scout definition references the generated mannequin scene")
+	_check(is_equal_approx(scout_def.height_m, 1.40) and is_equal_approx(scout_def.capsule_height, 1.38) and is_equal_approx(scout_def.capsule_radius, 0.22), "Scout has different proportions from Rosalie")
+	_check(scout_def.movement_config != null and is_equal_approx(scout_def.movement_config.walk_speed, 1.15) and is_equal_approx(scout_def.movement_config.run_speed, 2.6) and is_equal_approx(scout_def.movement_config.sprint_speed, 3.8), "Scout movement speeds come from its definition data")
+	_check(scout_def.get_bone_name(&"thigh_left") == &"Thigh_L" and scout_def.get_bone_name(&"lower_arm_left") == &"Forearm_L" and scout_def.get_bone_name(&"foot_left") == &"Ankle_L", "Scout semantic roles map to differently named bones")
+	_check(scout_def.get_animation_clip(&"run") == &"Scout_Run" and scout_def.get_animation_clip(&"sprint") == &"Scout_Sprint" and scout_def.get_animation_clip(&"air") == &"Scout_Jump" and scout_def.get_animation_clip(&"landing") == &"Scout_Land", "Scout maps authored run, sprint, air and landing clips")
+	_check(scout_def.joint_profiles.size() == 20, "Scout definition carries full anatomical profile set")
+
+	var switcher := CharacterSwitcher.new()
+	switcher.name = &"TestCharacterSwitcher"
+	playground.add_child(switcher)
+	var switch_events: Array = []
+	switcher.active_character_changed.connect(func(character: CharacterController, previous: CharacterController) -> void:
+		switch_events.append([character, previous]))
+	_expect(switcher.register_character(player), CharacterCommandResult.Status.ACCEPTED, &"character_activated", "Rosalie registers as initial active character")
+	_check(switcher.get_active_character() == player and switcher.get_character_ids() == ["rosalie_blackwood"], "Rosalie is the sole active registered character")
+	var scout_scene := load("res://scenes/player_character.tscn") as PackedScene
+	var scout_player := switcher.spawn_character(playground, scout_scene, scout_def, player.global_position, 0.0)
+	if not _check(scout_player != null, "CharacterSwitcher spawns a Scout player from the definition"):
+		switcher.free()
+		_section_done()
+		return
+	_expect(switcher.activate(scout_player, true), CharacterCommandResult.Status.ACCEPTED, &"character_activated", "Switcher activates Scout while preserving logical transform")
+	await _wait_physics(4)
+	_check(switcher.get_active_character() == scout_player and switcher.get_character_ids() == ["rosalie_blackwood", "scout_mannequin"], "Switcher tracks both active and inactive humanoids")
+	_check(switch_events.size() == 2 and switch_events[1][0] == scout_player and switch_events[1][1] == player, "Switcher emits active_character_changed with previous character")
+	_check(scout_player.global_position.distance_to(player.global_position) < 1.2, "Scout activation transfers logical position")
+	_check(player.process_mode == Node.PROCESS_MODE_DISABLED and not player.visible and player.collision_layer == 0 and player.collision_mask == 0, "Inactive Rosalie stack is hidden and physics/input disabled")
+	_check(not driver.enabled and not touch.enabled and not touch.visible, "Inactive Rosalie input and touch controls are disabled")
+	_check(scout_player.process_mode != Node.PROCESS_MODE_DISABLED and scout_player.visible and scout_player.collision_layer == 1 and _check(scout_player.get_node_or_null("InputDriver") != null, "Scout has its own input driver") and (scout_player.get_node("InputDriver") as CharacterInputDriver).enabled, "Active Scout stack is enabled with its own input driver")
+	_check(scout_player.get_node_or_null("Appearance") == null, "Scout spawn safely omits Rosalie-only Appearance module")
+	var scout_def_now := scout_player.get_character_definition()
+	_check(scout_def_now != null and scout_def_now.character_id == &"scout_mannequin", "Scout player reports its active definition")
+	var scout_rig := scout_player.get_model_pivot()
+	var scout_cam := scout_player.get_camera_rig()
+	var scout_loco := scout_player.get_locomotion()
+	_check(scout_rig != null and scout_cam != null and scout_loco != null, "Scout player composes rig, camera and locomotion")
+	if scout_rig == null or scout_cam == null or scout_loco == null:
+		switcher.free()
+		playground.remove_child(scout_player)
+		scout_player.free()
+		_section_done()
+		return
+	_check(scout_rig.get_visuals() != null and scout_rig.get_visuals().scene_file_path == "res://scenes/scout_mannequin.tscn", "CharacterDefinition pre-ready swap instantiated the Scout visuals scene")
+	_check(scout_rig.get_skeletons().size() == 1 and scout_rig.get_primary_skeleton() != null and scout_rig.get_primary_skeleton().get_bone_count() == 25, "Scout exposes its own 25-bone Skeleton3D")
+	_check(scout_rig.get_guards().size() == 1, "Scout rig installs one guard for its single skeleton")
+	var sdiag := scout_rig.get_definition_diagnostics()
+	_check((sdiag.get("missing_roles", []) as Array).is_empty(), "Scout mapping resolves every required semantic role")
+	_check((sdiag.get("mapping_errors", []) as Array).is_empty(), "Scout rig reports no definition mapping errors")
+	var sprofiles: Array = sdiag.get("profile_bones", []) as Array
+	_check(sprofiles.has("Thigh_L") and sprofiles.has("UpperArm_L") and not sprofiles.has("Tigh.L"), "Scout joint profiles are bound to mapped Scout bones, not Rosalie names")
+	var sclips: Dictionary = sdiag.get("clips", {}) as Dictionary
+	for clip_key in ["idle", "walk", "start", "stop_left", "stop_right", "run", "sprint", "air", "landing"]:
+		_check(bool((sclips.get(clip_key, {}) as Dictionary).get("available", false)), "Scout mapped clip '%s' exists in its AnimationPlayer" % clip_key)
+	var scout_capsule := (scout_player.get_node("CollisionShape3D") as CollisionShape3D).shape as CapsuleShape3D
+	_check(scout_capsule != null and is_equal_approx(scout_capsule.height, 1.38) and is_equal_approx(scout_capsule.radius, 0.22), "Scout collision capsule uses definition dimensions")
+	_check(scout_player.get_node("CollisionShape3D").position.y > 0.68 and scout_player.get_node("CollisionShape3D").position.y < 0.70, "Scout capsule center follows its height")
+	_check_close(scout_cam.follow_target_height, 1.10, 0.01, "Scout camera follow height comes from its definition")
+	var scout_camera := scout_cam.GetCamera()
+	_check(scout_camera != null and scout_camera.current, "Active Scout camera becomes current after switching")
+	_check(scout_player.collect_timing_diagnostics == false, "Scout timing diagnostics default to off")
+	_check(scout_loco.get_current_animation() == &"Scout_Idle", "Scout starts in authored Scout_Idle clip")
+	_check(scout_loco.has_authored_run_clip() and scout_loco.has_authored_sprint_clip() and scout_loco.has_authored_jump_clip(), "Scout authored run/sprint/air clips are detected")
+	var scout_perf := scout_player.get_node_or_null("Performance") as PerformanceManager
+	_check(scout_perf != null and scout_perf.GetStats().has("tier_name"), "PerformanceManager initializes without Rosalie Appearance")
+	var scout_touch := scout_player.get_node("TouchLayer/TouchControls") as CharacterTouchControls
+	_check(scout_touch != null and scout_touch.enabled and scout_touch.visible, "Active Scout touch controls are enabled")
+
+	var fallback_events: Array[StringName] = []
+	scout_loco.fallback_used.connect(func(kind: StringName) -> void: fallback_events.append(kind))
+	_expect(scout_player.MoveWithGait(Vector3(1, 0, 0), &"walk", 1.0), CharacterCommandResult.Status.ACCEPTED, &"move", "Scout accepts walk intent")
+	var walk_seen := await _wait_until(func() -> bool: return scout_loco.get_current_animation() == &"Scout_Walk" and scout_player.get_horizontal_speed() > 0.85, 130)
+	_check(walk_seen and scout_loco.get_current_animation() == &"Scout_Walk", "Scout transitions from Walk_Start to Scout_Walk")
+	await _wait_physics(8)
+	_check_close(scout_player.get_horizontal_speed(), 1.15, 0.15, "Scout walk reaches definition walk speed")
+	_expect(scout_player.MoveWithGait(Vector3(0, 0, 1), &"run", 1.0), CharacterCommandResult.Status.ACCEPTED, &"move", "Scout accepts run intent")
+	var run_seen := await _wait_until(func() -> bool: return scout_loco.get_current_animation() == &"Scout_Run" and scout_player.get_horizontal_speed() > 2.1, 130)
+	_check(run_seen and scout_loco.get_current_animation() == &"Scout_Run", "Scout plays authored Scout_Run clip while running")
+	await _wait_physics(8)
+	_check(scout_player.get_horizontal_speed() > 2.3 and scout_player.get_horizontal_speed() < 2.9, "Scout run speed is configurable and distinct from Rosalie")
+	_check(scout_loco.get_cycle_speed_scale() > 0.75 and scout_loco.get_cycle_speed_scale() < 1.25, "Scout authored run cadence tracks nominal reference speed")
+	_expect(scout_player.MoveWithGait(Vector3(-1, 0, 0), &"sprint", 1.0), CharacterCommandResult.Status.ACCEPTED, &"move", "Scout accepts sprint intent")
+	var sprint_seen := await _wait_until(func() -> bool: return scout_loco.get_current_animation() == &"Scout_Sprint" and scout_player.get_horizontal_speed() > 3.3, 130)
+	_check(sprint_seen and scout_loco.get_current_animation() == &"Scout_Sprint", "Scout plays authored Scout_Sprint clip while sprinting")
+	_check(scout_player.get_horizontal_speed() > scout_player.movement_config.run_speed and scout_player.get_horizontal_speed() <= scout_player.movement_config.sprint_speed + 0.2, "Scout sprint exceeds run speed within definition limits")
+	_expect(scout_player.Stop(), CharacterCommandResult.Status.ACCEPTED, &"stopped", "Scout stops cleanly")
+	var stopped_scout := await _wait_until(func() -> bool: return scout_player.get_horizontal_speed() < 0.05 and scout_loco.get_current_animation() == &"Scout_Idle", 120)
+	_check(stopped_scout, "Scout returns to Scout_Idle after stopping")
+	_expect(scout_player.Jump(), CharacterCommandResult.Status.ACCEPTED, &"jumped", "Scout accepts jump")
+	var air_clip_seen := await _wait_until(func() -> bool: return scout_loco.get_current_animation() == &"Scout_Jump", 25)
+	_check(air_clip_seen, "Scout uses authored Scout_Jump clip while airborne")
+	var landed_scout := await _wait_until(func() -> bool: return scout_player.is_on_floor() and scout_loco.get_current_animation() == &"Scout_Idle", 150)
+	_check(landed_scout, "Normal Scout jump lands back into Scout_Idle")
+	_check(not fallback_events.has(&"run_walk_speed_scale") and not fallback_events.has(&"sprint_walk_speed_scale"), "Scout authored run/sprint clips bypass Rosalie Walk speed fallbacks")
+	_check(not fallback_events.has(&"airborne_idle_fallback") and not fallback_events.has(&"landing_no_clip"), "Scout authored air and landing mappings avoid fallback events")
+
+	# A real hard fall should exercise the mapped landing clip and recovery state.
+	scout_player.TeleportTo(scout_player.global_position + Vector3(0.0, 3.8, 0.0), scout_player.get_facing_yaw_degrees())
+	var landing_clip_seen := await _wait_until(func() -> bool: return scout_loco.get_current_animation() == &"Scout_Land", 110)
+	_check(landing_clip_seen, "Scout hard landing plays authored Scout_Land recovery clip")
+	var scout_landing := scout_player.get_last_landing()
+	_check(StringName(String(scout_landing.get("kind", ""))) == &"hard" or StringName(String(scout_landing.get("kind", ""))) == &"unstable", "Scout hard fall is classified as hard or unstable (kind=%s impact=%.2f)" % [String(scout_landing.get("kind", "")), float(scout_landing.get("impact_speed", 0.0))])
+	var scout_resumed := await _wait_until(func() -> bool: return scout_player.is_on_floor() and scout_loco.get_current_animation() == &"Scout_Idle", 100)
+	_check(scout_resumed, "Scout returns to Idle after authored landing clip")
+	_check(scout_player.get_balance_controller().get_state_name() == &"stable", "Scout balance returns stable after recovery window")
+	_check(scout_rig.GetJointViolations().is_empty(), "Scout authored locomotion/jump/landing clips stay inside its auto-axis guardrails")
+
+	# Auto-resolved local twist axes, guardrail clamping, discontinuity recovery and real-chain foot IK.
+	var scout_guard := scout_rig.get_guards()[0]
+	var scout_skel := scout_rig.get_primary_skeleton()
+	await scout_guard.modification_processed
+	var thigh_state := scout_rig.GetJointState(&"Thigh_L")
+	var rib_state := scout_rig.GetJointState(&"Ribcage")
+	var head_joint := scout_rig.GetJointState(&"Head")
+	_check(thigh_state.get("profiled") == true and thigh_state.get("twist_axis_auto") == true and thigh_state.get("resolved_twist_axis") is Vector3, "Scout thigh reports an auto-resolved twist axis")
+	if thigh_state.get("resolved_twist_axis") is Vector3:
+		_check_vec(thigh_state["resolved_twist_axis"] as Vector3, Vector3(0, -1, 0), 0.03, "Scout thigh auto twist axis follows rest direction to Calf_L")
+	if rib_state.get("resolved_twist_axis") is Vector3:
+		_check_vec(rib_state["resolved_twist_axis"] as Vector3, Vector3(0, 1, 0), 0.03, "Scout ribcage auto twist axis follows rest direction to Neck")
+	if head_joint.get("resolved_twist_axis") is Vector3:
+		_check_vec(head_joint["resolved_twist_axis"] as Vector3, Vector3(0, -1, 0), 0.03, "Scout head auto twist axis follows rest direction to Neck")
+	_expect(scout_rig.SetJointPose(&"Thigh_L", Vector3(0, 80, 0)), CharacterCommandResult.Status.CLAMPED, &"joint_limit", "Scout auto-axis profile clamps 80 degree thigh twist")
+	await scout_guard.modification_processed
+	var clamped_twist := scout_rig.GetJointState(&"Thigh_L")
+	var evaluated_delta: Quaternion = scout_guard.get_evaluated_delta(&"Thigh_L")
+	var evaluated_axis: Vector3 = clamped_twist.get("resolved_twist_axis", Vector3.DOWN) as Vector3
+	var evaluated_twist_degrees := absf(rad_to_deg(JointProfile.signed_angle_about(evaluated_delta, evaluated_axis)))
+	_check(evaluated_twist_degrees <= 30.1 and clamped_twist.get("within_limit") == true, "Scout thigh evaluated pose remains inside 30 degree twist limit (evaluated twist=%.2f)" % evaluated_twist_degrees)
+	scout_rig.ResetPose()
+	await _wait_physics(1)
+	await scout_guard.modification_processed
+	var thigh_idx := scout_skel.find_bone("Thigh_L")
+	var thigh_rest := scout_skel.get_bone_rest(thigh_idx).basis.get_rotation_quaternion()
+	scout_skel.set_bone_pose_rotation(thigh_idx, (thigh_rest * Quaternion(Vector3.RIGHT, deg_to_rad(150.0))).normalized())
+	scout_guard._process_modification_with_delta(1.0 / 60.0)
+	var guarded_thigh := scout_rig.GetJointState(&"Thigh_L")
+	_check(guarded_thigh.get("within_limit") == true and int(scout_rig.GetJointViolations().get("Thigh_L", 0)) > 0, "Oversized direct pose is clamped and recorded as a joint violation")
+	var violations_before := int(scout_rig.GetJointViolations().get("Thigh_L", 0))
+	scout_skel.set_bone_pose_rotation(thigh_idx, Quaternion(NAN, NAN, NAN, NAN))
+	scout_guard._process_modification_with_delta(1.0 / 60.0)
+	var repaired_q := scout_skel.get_bone_pose_rotation(thigh_idx)
+	_check(repaired_q.is_finite(), "Guardrail replaces non-finite bone rotation instead of propagating discontinuity")
+	_check(int(scout_rig.GetJointViolations().get("Thigh_L", 0)) > violations_before, "Non-finite rotation increments the violation diagnostic")
+	scout_rig.ResetPose()
+	await _wait_physics(1)
+	var left_foot_idx := scout_skel.find_bone("Ankle_L")
+	var foot_world := scout_skel.global_transform * scout_skel.get_bone_global_pose(left_foot_idx).origin
+	var foot_target := foot_world + scout_player.global_transform.basis * Vector3(0.0, 0.12, 0.06)
+	_expect(scout_rig.SetFootTarget(&"left", foot_target), CharacterCommandResult.Status.ACCEPTED, &"foot_target_set", "Scout real-chain foot IK accepts reachable target")
+	scout_guard._process_modification_with_delta(1.0)
+	var scout_foot_info := scout_rig.GetChainInfo(&"foot_left")
+	_check(is_equal_approx(float(scout_foot_info.get("weight", 0.0)), 1.0) and float(scout_foot_info.get("error", 9.0)) < 0.12, "Scout foot IK solves mapped real shin/ankle chain (error=%.3f)" % float(scout_foot_info.get("error", 9.0)))
+	_expect(scout_rig.ReleaseFootTarget(&"left"), CharacterCommandResult.Status.ACCEPTED, &"foot_target_released", "Scout foot IK target releases cleanly")
+	scout_rig.ResetPose()
+
+	# Optional motion/contact/orientation/foot/joint/timing diagnostics.
+	_expect(scout_rig.SetFootPlacementEnabled(true), CharacterCommandResult.Status.ACCEPTED, &"foot_placement", "Scout enables auto foot placement")
+	await _wait_physics(3)
+	var scout_feet_diag := scout_rig.get_foot_contact_diagnostics()
+	var scout_left_foot: Dictionary = scout_feet_diag.get("left", {}) as Dictionary
+	var scout_right_foot: Dictionary = scout_feet_diag.get("right", {}) as Dictionary
+	_check(bool(scout_left_foot.get("ground_probe_hit", false)) and bool(scout_right_foot.get("ground_probe_hit", false)), "Scout foot contact diagnostics report ground probes hitting floor")
+	scout_rig.SetFootPlacementEnabled(false)
+	scout_player.collect_timing_diagnostics = true
+	scout_player.reset_timing_diagnostics()
+	await _wait_physics(10)
+	var timing := scout_player.get_timing_diagnostics()
+	_check(bool(timing.get("enabled", false)) and int(timing.get("samples", 0)) >= 8, "Opt-in timing diagnostics sample physics ticks")
+	_check(float(timing.get("avg_physics_usec", 0.0)) >= 0.0 and float(timing.get("max_physics_usec", 0.0)) >= float(timing.get("avg_physics_usec", 0.0)) - 0.01, "Timing diagnostics report bounded average/max physics cost")
+	var scout_snapshot := scout_player.get_physical_snapshot()
+	_check(scout_snapshot.get("character_id") == "scout_mannequin" and scout_snapshot.has("floor_normal") and scout_snapshot.has("horizontal_speed") and scout_snapshot.has("balance_state"), "Physical snapshot exposes movement, contact, velocity and balance diagnostics")
+	var shape_diag: Dictionary = scout_snapshot.get("collision_shape", {}) as Dictionary
+	_check(shape_diag.get("type") == "capsule" and is_equal_approx(float(shape_diag.get("height", 0.0)), 1.38), "Physical snapshot exposes collision shape dimensions")
+	var orientation_diag: Dictionary = scout_snapshot.get("orientation", {}) as Dictionary
+	_check(orientation_diag.get("up_axis") is Vector3 and (orientation_diag["up_axis"] as Vector3).is_equal_approx(Vector3.UP), "Physical snapshot exposes skeleton orientation axes")
+	_check(scout_snapshot.get("feet") is Dictionary and scout_snapshot.get("joint_violations") is Dictionary and scout_snapshot.get("timing") is Dictionary, "Physical snapshot includes feet, joint violations and timing dictionaries")
+	var controller_diag := scout_player.get_definition_diagnostics()
+	_check(controller_diag.has("controller_definition") and controller_diag.has("rig") and controller_diag.has("animation"), "Controller definition diagnostics aggregate definition, rig and animation data")
+	var scout_anim_diag: Dictionary = (controller_diag.get("animation", {}) as Dictionary)
+	_check(scout_anim_diag.get("definition_id") == "scout_mannequin" and bool(scout_anim_diag.get("authored_run", false)) and bool(scout_anim_diag.get("authored_landing", false)), "Animation diagnostics report mapped authored clips")
+
+	# Switch back to Rosalie and verify restoration/cleanup.
+	var scout_yaw_before_switch := scout_player.get_facing_yaw_degrees()
+	_expect(switcher.activate(player, true), CharacterCommandResult.Status.ACCEPTED, &"character_activated", "Switcher reactivates Rosalie")
+	await _wait_physics(6)
+	_check(switcher.get_active_character() == player, "Rosalie is active again")
+	_check(player.process_mode != Node.PROCESS_MODE_DISABLED and player.visible and player.collision_layer == 1 and player.collision_mask == 1, "Rosalie physics stack restored after switch back")
+	_check(driver.enabled and touch.enabled and touch.visible, "Rosalie input and touch controls restored after switch back")
+	_check(cam.GetCamera().current, "Rosalie camera is current again after switch back")
+	_check(scout_player.process_mode == Node.PROCESS_MODE_DISABLED and not scout_player.visible and not scout_camera.current, "Inactive Scout stack and camera are disabled and hidden")
+	_check(scout_player.global_position.distance_to(player.global_position) < 1.2, "Switch back transfers logical position to Rosalie")
+	_check(player.is_on_floor() and player.get_horizontal_speed() < 0.1, "Reactivated Rosalie settles grounded and idle")
+	_check(absf(wrapf(player.get_facing_yaw_degrees() - scout_yaw_before_switch, -180.0, 180.0)) < 1.0, "Switch back transfers logical facing yaw to Rosalie")
+	overlay.set_debug_enabled(true)
+	await _wait_process(2)
+	overlay.queue_redraw()
+	await _wait_process(2)
+	var diag_overlay_snapshot := overlay.get_overlay_snapshot()
+	var overlay_diag: Dictionary = diag_overlay_snapshot.get("diagnostics", {}) as Dictionary
+	_check(diag_overlay_snapshot.get("enabled") == true and overlay_diag.get("character_id") == "rosalie_blackwood", "Debug overlay snapshot includes active character diagnostics")
+	_check(overlay_diag.has("floor_normal") and overlay_diag.has("collision_shape") and overlay_diag.has("orientation") and overlay_diag.has("feet") and overlay_diag.has("joint_violations") and overlay_diag.has("timing"), "Overlay diagnostics include contact, collision, orientation, feet, violations and timing")
+	var hud_draw: Dictionary = diag_overlay_snapshot.get("last_draw", {}) as Dictionary
+	_check(int(hud_draw.get("hud_lines", 0)) >= 4, "Enabled overlay draws motion/contact/definition HUD lines")
+	overlay.set_debug_enabled(false)
+	await _wait_process(1)
+	_check(not overlay.is_debug_enabled(), "Temporary diagnostics overlay disabled after test")
+
+	switcher.free()
+	playground.remove_child(scout_player)
+	scout_player.free()
+	player.TeleportTo(player.global_position, 0.0)
+	await _reset_player()
+	_check(player.is_on_floor() and player.get_horizontal_speed() < 0.1 and not rig.is_foot_placement_enabled(), "Main player reset after universal definition test")
 	_section_done()
 
 

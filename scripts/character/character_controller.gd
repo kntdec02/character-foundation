@@ -28,6 +28,7 @@ const GAIT_WALK: StringName = &"walk"
 const GAIT_RUN: StringName = &"run"
 const GAIT_SPRINT: StringName = &"sprint"
 
+@export var character_definition: CharacterDefinition
 @export var movement_config: CharacterMovementConfig
 @export var model_pivot_path: NodePath = ^"ModelPivot"
 @export var collision_shape_path: NodePath = ^"CollisionShape3D"
@@ -35,6 +36,8 @@ const GAIT_SPRINT: StringName = &"sprint"
 @export var locomotion_path: NodePath = ^"Locomotion"
 @export var auto_look_targets: bool = true
 @export var max_result_history: int = 32
+## Opt-in lightweight timing counters sampled from physics processing.
+@export var collect_timing_diagnostics: bool = false
 
 var _model_pivot: CharacterRig
 var _collision: CollisionShape3D
@@ -78,30 +81,95 @@ var _base_capsule_height: float = 1.72
 var _base_capsule_radius: float = 0.3
 var _character_height: float = 1.72
 var _ready_done: bool = false
+var _definition: CharacterDefinition
+var _visual_yaw_offset_degrees: float = 0.0
+var _last_physics_usec: int = 0
+var _total_physics_usec: int = 0
+var _max_physics_usec: int = 0
+var _physics_timing_samples: int = 0
+
+
+func _enter_tree() -> void:
+	_resolve_character_definition()
+	_prepare_definition_nodes()
 
 
 func _ready() -> void:
 	_bind_and_configure()
 
 
+func _resolve_character_definition() -> void:
+	var source := character_definition
+	if source == null and ResourceLoader.exists(CharacterRig.DEFAULT_DEFINITION_PATH):
+		source = load(CharacterRig.DEFAULT_DEFINITION_PATH) as CharacterDefinition
+	if source == null:
+		source = CharacterRig._build_fallback_definition()
+	_definition = source.sanitized_copy()
+	character_definition = _definition
+	_visual_yaw_offset_degrees = _definition.visual_yaw_offset_degrees
+
+
+func _prepare_definition_nodes() -> void:
+	## Runs before child _ready so a definition can select its visuals scene,
+	## configure the rig mapping and detach Rosalie-only systems when absent.
+	if _definition == null:
+		return
+	var pivot := get_node_or_null(model_pivot_path) as CharacterRig
+	if pivot != null:
+		pivot.set_definition(_definition)
+		if _definition.visual_scene != null:
+			var visual_name := String(_definition.visuals_node_path).get_file()
+			if visual_name == "":
+				visual_name = "Visuals"
+			var current := pivot.get_node_or_null(NodePath(visual_name))
+			var current_path := current.scene_file_path if current != null else ""
+			if current == null or current_path != _definition.visual_scene.resource_path:
+				if current != null:
+					pivot.remove_child(current)
+					current.free()
+				var instance := _definition.visual_scene.instantiate()
+				instance.name = StringName(visual_name)
+				pivot.add_child(instance)
+	if not _definition.supports_appearance:
+		var appearance := get_node_or_null("Appearance")
+		if appearance != null:
+			remove_child(appearance)
+			appearance.free()
+
+
 func _bind_and_configure() -> void:
 	if _ready_done:
 		return
 	_ready_done = true
+	if _definition == null:
+		_resolve_character_definition()
 	if movement_config == null:
-		movement_config = CharacterMovementConfig.new()
+		if _definition != null and _definition.movement_config != null:
+			movement_config = _definition.movement_config.sanitized_copy()
+		else:
+			movement_config = CharacterMovementConfig.new()
 	movement_config = movement_config.sanitized_copy()
 	_model_pivot = get_node_or_null(model_pivot_path) as CharacterRig
 	_collision = get_node_or_null(collision_shape_path) as CollisionShape3D
 	_camera_rig = get_node_or_null(camera_rig_path) as OrbitCameraRig
 	_locomotion = get_node_or_null(locomotion_path) as LocomotionAnimator
+	if _model_pivot != null:
+		_model_pivot.set_definition(_definition)
 	if _collision != null and _collision.shape is CapsuleShape3D:
 		# Per-character shape instance so body-scale changes never leak between players.
 		_collision.shape = _collision.shape.duplicate()
 		var capsule := _collision.shape as CapsuleShape3D
 		_base_capsule_height = capsule.height
 		_base_capsule_radius = capsule.radius
+		if _definition != null:
+			_base_capsule_height = _definition.capsule_height
+			_base_capsule_radius = _definition.capsule_radius
+			capsule.height = _base_capsule_height
+			capsule.radius = _base_capsule_radius
+			_collision.position.y = _base_capsule_height * 0.5
 	_character_height = _base_capsule_height
+	if _camera_rig != null and _definition != null:
+		_camera_rig.SetFollowTargetHeight(_definition.camera_follow_height)
 	_balance.configure(movement_config)
 	_apply_config_properties()
 	_target_yaw = _model_pivot.rotation.y if _model_pivot != null else rotation.y
@@ -109,7 +177,7 @@ func _bind_and_configure() -> void:
 		_model_pivot.set_ground_collision_mask(movement_config.world_collision_mask)
 		_model_pivot.auto_look_targets = auto_look_targets
 	if _locomotion != null and _model_pivot != null:
-		var setup_result := _locomotion.setup(_model_pivot)
+		var setup_result := _locomotion.setup(_model_pivot, _definition)
 		if not setup_result.is_ok():
 			_emit_result(setup_result)
 	_ground.reset(is_on_floor(), global_position)
@@ -135,6 +203,7 @@ func _apply_config_properties() -> void:
 func _physics_process(delta: float) -> void:
 	if not _ready_done:
 		return
+	var timing_start := Time.get_ticks_usec() if collect_timing_diagnostics else 0
 	if _dash_cooldown_timer > 0.0:
 		_dash_cooldown_timer = maxf(0.0, _dash_cooldown_timer - delta)
 	# is_on_floor() can still be true for one tick right after Jump() sets a
@@ -232,6 +301,11 @@ func _physics_process(delta: float) -> void:
 	if new_state != _current_state:
 		_current_state = new_state
 		state_changed.emit(_current_state)
+	if collect_timing_diagnostics:
+		_last_physics_usec = maxi(0, Time.get_ticks_usec() - timing_start)
+		_total_physics_usec += _last_physics_usec
+		_max_physics_usec = maxi(_max_physics_usec, _last_physics_usec)
+		_physics_timing_samples += 1
 
 
 const KIND_NONE_FALLBACK: StringName = &"none"
@@ -347,7 +421,7 @@ func _rotate_visual_facing(delta: float) -> void:
 func _set_facing_target_from_direction(direction: Vector3) -> void:
 	if direction.length_squared() < 0.000001:
 		return
-	_target_yaw = atan2(direction.x, direction.z)
+	_target_yaw = atan2(direction.x, direction.z) + deg_to_rad(_visual_yaw_offset_degrees)
 
 
 func _update_follow_target() -> void:
@@ -526,8 +600,13 @@ func Face(direction: Vector3) -> CharacterCommandResult:
 	var planar := Vector3(direction.x, 0.0, direction.z)
 	if planar.length() < 0.000001:
 		return _finish(CharacterCommandResult.blocked(&"invalid_direction", "Face direction needs a horizontal component."))
-	_target_yaw = atan2(planar.x, planar.z)
-	return _finish(CharacterCommandResult.accepted(&"facing_set", "Visual facing target updated.", {"yaw_degrees": rad_to_deg(_target_yaw)}))
+	_target_yaw = atan2(planar.x, planar.z) + deg_to_rad(_visual_yaw_offset_degrees)
+	return _finish(CharacterCommandResult.accepted(&"facing_set", "Visual facing target updated.", {"yaw_degrees": rad_to_deg(wrapf(_target_yaw - deg_to_rad(_visual_yaw_offset_degrees), -PI, PI))}))
+
+
+func get_facing_yaw_degrees() -> float:
+	## Logical facing yaw with any definition visual orientation offset removed.
+	return rad_to_deg(wrapf(_target_yaw - deg_to_rad(_visual_yaw_offset_degrees), -PI, PI))
 
 
 func Jump() -> CharacterCommandResult:
@@ -712,7 +791,7 @@ func TeleportTo(target_position: Vector3, yaw_degrees: float = NAN) -> Character
 	_sync_balance_signal()
 	_last_landing = {}
 	if is_finite(yaw_degrees):
-		_target_yaw = deg_to_rad(yaw_degrees)
+		_target_yaw = deg_to_rad(yaw_degrees) + deg_to_rad(_visual_yaw_offset_degrees)
 		if _model_pivot != null:
 			_model_pivot.rotation.y = wrapf(_target_yaw, -PI, PI)
 	else:
@@ -759,7 +838,10 @@ func ApplyBodyVisualAdjustments(height_scale: float, width_scale: float, leg_ext
 		capsule.radius = clampf(_base_capsule_radius * w, 0.18, 0.6)
 		_collision.position.y = _character_height * 0.5
 	if _camera_rig != null:
-		_camera_rig.SetFollowTargetHeight(_character_height * 0.78)
+		var follow_ratio := 0.78
+		if _definition != null and _definition.height_m > 0.0:
+			follow_ratio = _definition.camera_follow_height / _definition.height_m
+		_camera_rig.SetFollowTargetHeight(_character_height * follow_ratio)
 	var status := CharacterCommandResult.accepted(&"body_adjusted", "Collision capsule synchronized.", {"height": _character_height, "radius": _capsule_radius()})
 	if not is_equal_approx(height_scale, h) or not is_equal_approx(width_scale, w) or not is_equal_approx(leg_extension, ext):
 		status.status = CharacterCommandResult.Status.CLAMPED
@@ -815,6 +897,42 @@ func get_character_height() -> float:
 	return _character_height
 
 
+func get_character_definition() -> CharacterDefinition:
+	return _definition
+
+
+func get_timing_diagnostics() -> Dictionary:
+	return {
+		"enabled": collect_timing_diagnostics,
+		"last_physics_usec": _last_physics_usec,
+		"avg_physics_usec": float(_total_physics_usec) / float(maxi(_physics_timing_samples, 1)),
+		"max_physics_usec": _max_physics_usec,
+		"samples": _physics_timing_samples,
+		"fps": Engine.get_frames_per_second(),
+	}
+
+
+func reset_timing_diagnostics() -> void:
+	_last_physics_usec = 0
+	_total_physics_usec = 0
+	_max_physics_usec = 0
+	_physics_timing_samples = 0
+
+
+func get_definition_diagnostics() -> Dictionary:
+	return {
+		"controller_definition": _definition.describe() if _definition != null else {},
+		"capsule_height": _character_height,
+		"capsule_radius": _capsule_radius(),
+		"movement_walk_speed": movement_config.walk_speed if movement_config != null else 0.0,
+		"movement_run_speed": movement_config.run_speed if movement_config != null else 0.0,
+		"movement_sprint_speed": movement_config.sprint_speed if movement_config != null else 0.0,
+		"step_height": movement_config.step_height if movement_config != null else 0.0,
+		"rig": _model_pivot.get_definition_diagnostics() if _model_pivot != null else {},
+		"animation": _locomotion.get_diagnostics() if _locomotion != null else {},
+	}
+
+
 func get_gait_name() -> StringName:
 	if _current_state == STATE_DASHING:
 		return &"dash"
@@ -858,7 +976,9 @@ func get_last_step_height() -> float:
 func get_physical_snapshot() -> Dictionary:
 	## Optional diagnostics/telemetry snapshot. Not called in the physics hot
 	## path; allocating the dictionary here is intentional and bounded.
+	var rig_diagnostics: Dictionary = _model_pivot.get_diagnostics_snapshot() if _model_pivot != null else {}
 	return {
+		"character_id": String(_definition.character_id) if _definition != null else "",
 		"state": _current_state,
 		"gait": get_gait_name(),
 		"grounded": _ground.grounded,
@@ -867,6 +987,7 @@ func get_physical_snapshot() -> Dictionary:
 		"slope_degrees": _ground.slope_degrees,
 		"air_time": _ground.air_time,
 		"impact_speed": _ground.last_impact_speed,
+		"contact_position": _ground.contact_position,
 		"horizontal_speed": get_horizontal_speed(),
 		"vertical_speed": velocity.y,
 		"move_intent": _move_active,
@@ -881,6 +1002,18 @@ func get_physical_snapshot() -> Dictionary:
 		"step_up_count": _step_count,
 		"last_step_height": _last_step_height,
 		"coyote_remaining": _coyote_timer,
+		"collision_shape": {
+			"type": "capsule",
+			"height": _character_height,
+			"radius": _capsule_radius(),
+			"center_y": _collision.position.y if _collision != null else 0.0,
+		},
+		"orientation": rig_diagnostics.get("orientation", {}),
+		"feet": rig_diagnostics.get("feet", {}),
+		"joint_violations": rig_diagnostics.get("joint_violations", {}),
+		"total_joint_clamps": int(rig_diagnostics.get("total_joint_clamps", 0)),
+		"animation": _locomotion.get_diagnostics() if _locomotion != null else {},
+		"timing": get_timing_diagnostics(),
 	}
 
 

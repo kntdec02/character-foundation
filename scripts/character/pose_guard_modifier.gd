@@ -22,8 +22,13 @@ var _limb_length: float = 1.0
 var _chains: Dictionary = {}  # StringName chain_id -> target data
 var _chain_runtime: Dictionary = {}  # chain_id -> {weight, distance, clamped, error}
 var _resolved_profiles: Dictionary = {}  # int bone index -> JointProfile
-var _scale_bones: Array[int] = []
+var _resolved_twist_axes: Dictionary = {}  # int bone index -> rest-local Vector3
+var _scale_bone_names: Dictionary = {}
+var _root_bone_idx: int = -1
+var _head_bone_idx: int = -1
+var _limb_bone_indices: Array[int] = []
 var _last_clamped_delta: Dictionary = {}  # int -> Quaternion
+var _violation_counts: Dictionary = {}  # int -> int clamp frames
 var _clamp_count: int = 0
 var _cache_valid: bool = false
 
@@ -36,26 +41,66 @@ func _ensure_cache(skeleton: Skeleton3D) -> void:
 	if _cache_valid and skeleton != null:
 		return
 	_resolved_profiles.clear()
-	_scale_bones.clear()
+	_resolved_twist_axes.clear()
+	_limb_bone_indices.clear()
+	_root_bone_idx = -1
+	_head_bone_idx = -1
 	if skeleton == null:
 		return
 	for bone_name in profiles:
 		var idx := skeleton.find_bone(String(bone_name))
 		if idx >= 0 and profiles[bone_name] is JointProfile:
-			_resolved_profiles[idx] = profiles[bone_name]
-	_scale_bones.clear()
-	_scale_bones.append(skeleton.find_bone("Root"))
-	_scale_bones.append(skeleton.find_bone("Head"))
-	_scale_bones.append(skeleton.find_bone("Upper_Arm.L"))
-	_scale_bones.append(skeleton.find_bone("Upper_Arm.R"))
-	_scale_bones.append(skeleton.find_bone("Tigh.L"))
-	_scale_bones.append(skeleton.find_bone("Tigh.R"))
+			var profile := profiles[bone_name] as JointProfile
+			_resolved_profiles[idx] = profile
+			if profile.mode == JointProfile.Mode.SWING_TWIST:
+				_resolved_twist_axes[idx] = profile.resolve_twist_axis(skeleton, idx)
+	# Body-scale commit bones come from the character definition roles when
+	# supplied, with Rosalie names retained as the legacy fallback.
+	var root_name := String(_scale_bone_names.get("root", "Root"))
+	var head_name := String(_scale_bone_names.get("head", "Head"))
+	var arm_l_name := String(_scale_bone_names.get("upper_arm_left", "Upper_Arm.L"))
+	var arm_r_name := String(_scale_bone_names.get("upper_arm_right", "Upper_Arm.R"))
+	var leg_l_name := String(_scale_bone_names.get("thigh_left", "Tigh.L"))
+	var leg_r_name := String(_scale_bone_names.get("thigh_right", "Tigh.R"))
+	_root_bone_idx = skeleton.find_bone(root_name)
+	_head_bone_idx = skeleton.find_bone(head_name)
+	for limb_name in [arm_l_name, arm_r_name, leg_l_name, leg_r_name]:
+		var limb_idx := skeleton.find_bone(String(limb_name))
+		if limb_idx >= 0:
+			_limb_bone_indices.append(limb_idx)
 	_cache_valid = true
 
 
 func set_profiles(new_profiles: Dictionary) -> void:
 	profiles = new_profiles.duplicate()
 	_invalidate_cache()
+
+
+func set_scale_bone_names(root_bone: String, head_bone: String, upper_arm_left: String,
+		upper_arm_right: String, thigh_left: String, thigh_right: String) -> void:
+	_scale_bone_names = {
+		"root": root_bone,
+		"head": head_bone,
+		"upper_arm_left": upper_arm_left,
+		"upper_arm_right": upper_arm_right,
+		"thigh_left": thigh_left,
+		"thigh_right": thigh_right,
+	}
+	_invalidate_cache()
+
+
+func get_scale_bone_names() -> Dictionary:
+	return _scale_bone_names.duplicate()
+
+
+func get_resolved_twist_axis(bone_name: StringName) -> Vector3:
+	var skeleton := get_skeleton()
+	if skeleton == null:
+		return Vector3.UP
+	var idx := skeleton.find_bone(String(bone_name))
+	if idx < 0:
+		return Vector3.UP
+	return _resolved_twist_axes.get(idx, Vector3.UP) as Vector3
 
 
 func set_body_scales(root_scale: Vector3, head_scale: float, limb_length: float) -> void:
@@ -112,6 +157,16 @@ func get_clamp_count() -> int:
 	return _clamp_count
 
 
+func get_violation_counts() -> Dictionary:
+	## Per-bone count of guardrail-clamped frames since last runtime reset.
+	var result: Dictionary = {}
+	var skeleton := get_skeleton()
+	for idx in _violation_counts:
+		var bone_name := String(skeleton.get_bone_name(int(idx))) if skeleton != null else str(idx)
+		result[bone_name] = int(_violation_counts[idx])
+	return result
+
+
 func has_evaluated_delta(bone_name: StringName) -> bool:
 	var skeleton := get_skeleton()
 	if skeleton == null:
@@ -135,6 +190,7 @@ func get_evaluated_delta(bone_name: StringName, fallback: Quaternion = Quaternio
 
 func reset_runtime_state() -> void:
 	_last_clamped_delta.clear()
+	_violation_counts.clear()
 	_clamp_count = 0
 	_chain_runtime.clear()
 	_chain_runtime.clear()
@@ -161,25 +217,29 @@ func _process_modification() -> void:
 
 
 func _apply_body_scales(skeleton: Skeleton3D) -> void:
-	var root_idx := skeleton.find_bone("Root")
-	var head_idx := skeleton.find_bone("Head")
-	var arm_l := skeleton.find_bone("Upper_Arm.L")
-	var arm_r := skeleton.find_bone("Upper_Arm.R")
-	var leg_l := skeleton.find_bone("Tigh.L")
-	var leg_r := skeleton.find_bone("Tigh.R")
 	# Root, arms and thighs have no authored scale tracks in the shipped clips;
 	# animation does not reset those pose scales each tick. Write them
 	# absolutely (rest scale * requested factor) so modifiers never compound.
 	# Head DOES have an authored scale track (value 1), so multiply the current
-	# animation/base scale for it instead.
-	if root_idx >= 0:
-		skeleton.set_bone_pose_scale(root_idx, skeleton.get_bone_rest(root_idx).basis.get_scale() * _root_scale)
-	if head_idx >= 0:
-		skeleton.set_bone_pose_scale(head_idx, skeleton.get_bone_pose_scale(head_idx) * Vector3.ONE * _head_scale)
+	# animation/base scale for it instead. Bone names are mapped by the rig.
+	if _root_bone_idx >= 0:
+		var root_base := skeleton.get_bone_rest(_root_bone_idx).basis.get_scale()
+		if not root_base.is_finite():
+			root_base = Vector3.ONE
+		skeleton.set_bone_pose_scale(_root_bone_idx, root_base * _root_scale)
+	if _head_bone_idx >= 0:
+		var head_current := skeleton.get_bone_pose_scale(_head_bone_idx)
+		if not head_current.is_finite():
+			head_current = skeleton.get_bone_rest(_head_bone_idx).basis.get_scale()
+			if not head_current.is_finite():
+				head_current = Vector3.ONE
+		skeleton.set_bone_pose_scale(_head_bone_idx, head_current * Vector3.ONE * _head_scale)
 	var limb_scale := Vector3(1.0, _limb_length, 1.0)
-	for idx in [arm_l, arm_r, leg_l, leg_r]:
-		if idx >= 0:
-			skeleton.set_bone_pose_scale(idx, skeleton.get_bone_rest(idx).basis.get_scale() * limb_scale)
+	for idx in _limb_bone_indices:
+		var limb_rest := skeleton.get_bone_rest(idx).basis.get_scale()
+		if not limb_rest.is_finite():
+			limb_rest = Vector3.ONE
+		skeleton.set_bone_pose_scale(idx, limb_rest * limb_scale)
 	skeleton.force_update_all_bone_transforms()
 
 
@@ -421,18 +481,39 @@ func _apply_guardrails(skeleton: Skeleton3D, dt: float) -> void:
 		if profile == null:
 			continue
 		var rest_q := skeleton.get_bone_rest(idx).basis.get_rotation_quaternion()
+		if not rest_q.is_finite():
+			rest_q = Quaternion.IDENTITY
+		else:
+			rest_q = rest_q.normalized()
 		var pose_q := skeleton.get_bone_pose_rotation(idx)
+		if not pose_q.is_finite():
+			# Discontinuity safeguard: never propagate non-finite animation data
+			# into descendant bone transforms.
+			pose_q = rest_q
+			skeleton.set_bone_pose_rotation(idx, rest_q)
+			_clamp_count += 1
+			_violation_counts[idx] = int(_violation_counts.get(idx, 0)) + 1
 		var delta := (rest_q.inverse() * pose_q).normalized()
-		var clamped := profile.clamp_delta(delta)
+		var twist_axis := _resolved_twist_axes.get(idx, Vector3.UP) as Vector3
+		var clamped := profile.clamp_delta_with_axis(delta, twist_axis)
+		if not clamped.is_finite():
+			clamped = Quaternion.IDENTITY
 		if profile.max_speed_degrees > 0.0 and dt > 0.0 and _last_clamped_delta.has(idx):
 			var prev: Quaternion = _last_clamped_delta[idx]
-			var diff := prev.angle_to(clamped)
-			var max_step := deg_to_rad(profile.max_speed_degrees) * dt
-			if diff > max_step and diff > 0.000001:
-				clamped = prev.slerp(clamped, max_step / diff)
+			if prev.is_finite():
+				var diff := prev.angle_to(clamped)
+				# Process ticks can run far faster than the fixed animation/physics
+				# step (notably headless CI). Floor the integration step to one 60 Hz
+				# frame so normal blend progress is not misclassified as a teleport,
+				# while real single-frame spikes still exceed the per-frame cap.
+				var speed_dt := maxf(dt, 1.0 / 60.0)
+				var max_step := deg_to_rad(profile.max_speed_degrees) * speed_dt
+				if diff > max_step and diff > 0.000001:
+					clamped = prev.slerp(clamped, max_step / diff).normalized()
 		_last_clamped_delta[idx] = clamped
-		if absf(delta.dot(clamped)) < 0.9999:
+		if absf(delta.dot(clamped)) < 0.9999 or not pose_q.is_finite():
 			_clamp_count += 1
+			_violation_counts[idx] = int(_violation_counts.get(idx, 0)) + 1
 			var next_pose := (rest_q * clamped).normalized()
 			if next_pose.is_finite():
 				skeleton.set_bone_pose_rotation(idx, next_pose)

@@ -1,15 +1,18 @@
 class_name CharacterRig
 extends Node3D
 
-## Visual rig layer for Rosalie. Lives on the character's ModelPivot node and
-## owns procedural pose targets, IK, guardrails, look-at routing, optional
-## secondary motion and the shared-joint profiles. It never writes physics
-## positions; CharacterController remains authoritative.
+## Universal visual rig layer for humanoid characters. Lives on the character's
+## ModelPivot node and owns procedural pose targets, IK, guardrails, look-at
+## routing, optional secondary motion and shared-joint profiles. Bone names,
+## chains, skeleton paths and profiles come from the active CharacterDefinition;
+## the Rosalie constants below remain only as legacy fallback defaults. It never
+## writes physics positions; CharacterController remains authoritative.
 ##
 ## Priority per evaluated frame:
 ##   animation -> WiggleBone/SpringBone -> LookAt -> EyeJitter -> PoseGuard
 ##   (body scale -> IK reach/foot placement -> manual joint deltas -> limits).
 
+const DEFAULT_DEFINITION_PATH: String = "res://data/characters/rosalie_blackwood.tres"
 const CHAIN_REACH_LEFT: StringName = &"reach_left"
 const CHAIN_REACH_RIGHT: StringName = &"reach_right"
 const CHAIN_FOOT_LEFT: StringName = &"foot_left"
@@ -59,53 +62,223 @@ var _joint_profiles: Dictionary = {}
 var _double_sided_cloth_surfaces: int = 0
 var _material_manager: CharacterMaterialManager
 var _camera_occlusion_hidden: bool = false
+var _definition: CharacterDefinition
+var _arm_chains: Dictionary = ARM_CHAINS
+var _foot_chains: Dictionary = FOOT_CHAINS
+var _mapping_errors: Array[String] = []
+var _resolved_skeleton_paths: Array[String] = []
+var _foot_contact_hit: Dictionary = {&"left": false, &"right": false}
+var _foot_contact_correction: Dictionary = {&"left": 0.0, &"right": 0.0}
 
 
 func _ready() -> void:
 	_ensure_setup()
 
 
+func set_definition(definition: CharacterDefinition) -> CharacterCommandResult:
+	## Assign the character definition before rig setup. Bone/skeleton mapping is
+	## resolved once; runtime limit edits then operate on per-rig duplicates.
+	if _setup_done:
+		return CharacterCommandResult.blocked(&"rig_already_setup", "CharacterRig definition must be assigned before setup.")
+	if definition == null:
+		return CharacterCommandResult.blocked(&"invalid_definition", "CharacterRig definition cannot be null.")
+	_definition = definition
+	return CharacterCommandResult.accepted(&"definition_assigned", "Character definition assigned to rig.")
+
+
+func get_definition() -> CharacterDefinition:
+	if _definition == null:
+		_resolve_default_definition()
+	return _definition
+
+
+func supports_appearance() -> bool:
+	var definition := get_definition()
+	return definition == null or definition.supports_appearance
+
+
+func _resolve_default_definition() -> void:
+	if _definition != null:
+		return
+	if ResourceLoader.exists(DEFAULT_DEFINITION_PATH):
+		_definition = load(DEFAULT_DEFINITION_PATH) as CharacterDefinition
+	if _definition == null:
+		_definition = _build_fallback_definition()
+
+
+static func _build_fallback_definition() -> CharacterDefinition:
+	var definition := CharacterDefinition.new()
+	definition.character_id = &"fallback_humanoid"
+	definition.display_name = "Fallback Humanoid"
+	definition.visuals_node_path = ^"Visuals"
+	definition.skeleton_paths = [NodePath("Armature/Skeleton3D"), NodePath("Armature_001/Skeleton3D")]
+	definition.animation_player_path = ^"AnimationPlayer"
+	definition.bone_roles = {
+		&"root": &"Root", &"torso": &"Torso", &"pelvis": &"Pelvis",
+		&"waist": &"Waist", &"ribcage": &"Ribcage", &"neck": &"Neck", &"head": &"Head",
+		&"shoulder_left": &"Shoulder.L", &"shoulder_right": &"Shoulder.R",
+		&"upper_arm_left": &"Upper_Arm.L", &"upper_arm_right": &"Upper_Arm.R",
+		&"lower_arm_left": &"Lower_Arm.L", &"lower_arm_right": &"Lower_Arm.R",
+		&"hand_left": &"Hand.L", &"hand_right": &"Hand.R",
+		&"thigh_left": &"Tigh.L", &"thigh_right": &"Tigh.R",
+		&"shin_left": &"Shin.L", &"shin_right": &"Shin.R",
+		&"foot_left": &"Foot.L", &"foot_right": &"Foot.R",
+		&"toe_left": &"Toe.L", &"toe_right": &"Toe.R",
+		&"eye_left": &"Mch_Eye.L", &"eye_right": &"Mch_Eye.R",
+	}
+	definition.animation_clips = {
+		&"idle": &"Idle", &"walk": &"Walk", &"start": &"Walk_Start",
+		&"stop_left": &"Walk_Stop_Left", &"stop_right": &"Walk_Stop_Right",
+	}
+	return definition
+
+
 func _ensure_setup() -> void:
 	if _setup_done:
 		return
 	_setup_done = true
+	_resolve_default_definition()
+	_definition = _definition.sanitized_copy()
+	if String(_definition.visuals_node_path) != "":
+		visuals_path = _definition.visuals_node_path
 	_visuals = get_node_or_null(visuals_path) as Node3D
 	if _visuals == null:
-		push_error("CharacterRig: visuals node not found at '%s'" % visuals_path)
+		_mapping_errors.append("visuals node missing at '%s'" % String(visuals_path))
+		push_error("CharacterRig: visuals node not found at '%s'" % String(visuals_path))
 		return
-	_primary = _visuals.get_node_or_null("Armature/Skeleton3D") as Skeleton3D
-	_secondary_skeleton = _visuals.get_node_or_null("Armature_001/Skeleton3D") as Skeleton3D
-	if _primary == null:
-		push_error("CharacterRig: Armature/Skeleton3D is missing")
-		return
+	_build_chain_tables()
 	_skeletons.clear()
-	_skeletons.append(_primary)
-	if _secondary_skeleton != null:
-		_skeletons.append(_secondary_skeleton)
-	_animation_player = _visuals.get_node_or_null("AnimationPlayer") as AnimationPlayer
+	_resolved_skeleton_paths.clear()
+	for path in _definition.skeleton_paths:
+		var skeleton_node := _visuals.get_node_or_null(path) as Skeleton3D
+		if skeleton_node == null:
+			_mapping_errors.append("skeleton path missing: '%s'" % String(path))
+			continue
+		_skeletons.append(skeleton_node)
+		_resolved_skeleton_paths.append(String(path))
+	if _skeletons.is_empty():
+		push_error("CharacterRig: no mapped Skeleton3D found for '%s'" % String(_definition.character_id))
+		return
+	_primary = _skeletons[0]
+	_secondary_skeleton = _skeletons[1] if _skeletons.size() > 1 else null
+	_animation_player = _visuals.get_node_or_null(_definition.animation_player_path) as AnimationPlayer
 	_face_animator = _visuals.find_child("FaceAnimator", true, false) as FaceAnimator
-	_point_view = _visuals.find_child("PointView", true, false) as ModifierBoneTarget3D
+	_point_view = _visuals.get_node_or_null(_definition.point_view_path) as ModifierBoneTarget3D
+	if _point_view == null:
+		_point_view = _visuals.find_child("PointView", true, false) as ModifierBoneTarget3D
 	_look_helper = Node3D.new()
 	_look_helper.name = "ManualLookTarget"
 	_look_helper.top_level = true
 	add_child(_look_helper)
-	_joint_profiles = build_default_profiles()
+	foot_ray_length = _definition.foot_ray_length
+	foot_max_adjustment = _definition.foot_max_adjustment
+	look_max_distance = _definition.look_max_distance
+	_joint_profiles = _build_profiles_from_definition(_definition)
 	_profiles = _joint_profiles
 	_collect_modifiers()
 	_install_guards()
-	_apply_authored_double_sided_cloth()
+	if _definition.apply_authored_material_fix:
+		_apply_authored_double_sided_cloth()
 	_owner_body = get_parent() as CharacterBody3D
+	_validate_mapping_against_skeletons()
+
+
+func _build_chain_tables() -> void:
+	_arm_chains = {
+		&"left": [CHAIN_REACH_LEFT,
+			String(_definition.get_bone_name(&"upper_arm_left", &"Upper_Arm.L")),
+			String(_definition.get_bone_name(&"lower_arm_left", &"Lower_Arm.L")),
+			String(_definition.get_bone_name(&"hand_left", &"Hand.L"))],
+		&"right": [CHAIN_REACH_RIGHT,
+			String(_definition.get_bone_name(&"upper_arm_right", &"Upper_Arm.R")),
+			String(_definition.get_bone_name(&"lower_arm_right", &"Lower_Arm.R")),
+			String(_definition.get_bone_name(&"hand_right", &"Hand.R"))],
+	}
+	_foot_chains = {
+		&"left": [CHAIN_FOOT_LEFT,
+			String(_definition.get_bone_name(&"thigh_left", &"Tigh.L")),
+			String(_definition.get_bone_name(&"shin_left", &"Shin.L")),
+			String(_definition.get_bone_name(&"foot_left", &"Foot.L"))],
+		&"right": [CHAIN_FOOT_RIGHT,
+			String(_definition.get_bone_name(&"thigh_right", &"Tigh.R")),
+			String(_definition.get_bone_name(&"shin_right", &"Shin.R")),
+			String(_definition.get_bone_name(&"foot_right", &"Foot.R"))],
+	}
+
+
+func _build_profiles_from_definition(definition: CharacterDefinition) -> Dictionary:
+	var result: Dictionary = {}
+	if definition == null:
+		return build_default_profiles()
+	for profile in definition.joint_profiles:
+		if profile == null:
+			continue
+		var bone_name: StringName = &""
+		if profile.role != &"":
+			bone_name = definition.get_bone_name(profile.role)
+			if bone_name == &"":
+				_mapping_errors.append("joint profile role missing: '%s'" % String(profile.role))
+				continue
+		else:
+			_mapping_errors.append("joint profile has no semantic role")
+			continue
+		var copy := profile.duplicate(true) as JointProfile
+		if copy != null:
+			result[bone_name] = copy
+	if result.is_empty():
+		return build_default_profiles()
+	return result
+
+
+func _validate_mapping_against_skeletons() -> void:
+	if _primary == null:
+		return
+	for required_role in CharacterDefinition.REQUIRED_BONE_ROLES:
+		var bone_name := _definition.get_bone_name(required_role)
+		if bone_name == &"" or _primary.find_bone(String(bone_name)) < 0:
+			_mapping_errors.append("missing bone for role '%s': '%s'" % [String(required_role), String(bone_name)])
+	for bone_name in _joint_profiles:
+		if _primary.find_bone(String(bone_name)) < 0:
+			_mapping_errors.append("profile bone missing from primary skeleton: '%s'" % String(bone_name))
+
+
+func get_definition_diagnostics() -> Dictionary:
+	var resolved_roles: Dictionary = {}
+	var missing_roles: Array[String] = []
+	for role in CharacterDefinition.REQUIRED_BONE_ROLES:
+		var bone_name := _definition.get_bone_name(role) if _definition != null else &""
+		resolved_roles[String(role)] = String(bone_name)
+		if _primary == null or bone_name == &"" or _primary.find_bone(String(bone_name)) < 0:
+			missing_roles.append(String(role))
+	var clips: Dictionary = {}
+	if _animation_player != null and _definition != null:
+		for key in _definition.animation_clips:
+			var clip_name := _definition.get_animation_clip(StringName(String(key)))
+			clips[String(key)] = {"clip": String(clip_name), "available": _animation_player.has_animation(clip_name)}
+	return {
+		"definition": _definition.describe() if _definition != null else {},
+		"skeleton_paths_declared": _definition.skeleton_paths.size() if _definition != null else 0,
+		"skeleton_paths_resolved": _resolved_skeleton_paths.duplicate(),
+		"skeleton_bone_counts": _skeletons.map(func(skeleton: Skeleton3D) -> int: return skeleton.get_bone_count()),
+		"resolved_roles": resolved_roles,
+		"missing_roles": missing_roles,
+		"mapping_errors": _mapping_errors.duplicate(),
+		"profile_bones": _joint_profiles.keys().map(func(key: Variant) -> String: return String(key)),
+		"clips": clips,
+		"appearance_supported": supports_appearance(),
+	}
 
 
 func _collect_modifiers() -> void:
 	_look_heads.clear()
 	_look_eyes.clear()
 	_secondary_nodes.clear()
+	var head_bone := String(_definition.get_bone_name(&"head", &"Head")) if _definition != null else "Head"
 	for skeleton in _skeletons:
 		for child in skeleton.get_children():
 			if child is LookAtModifier3D:
 				var look := child as LookAtModifier3D
-				if look.bone_name == &"Head":
+				if String(look.bone_name) == head_bone:
 					_look_heads.append(look)
 				else:
 					_look_eyes.append(look)
@@ -122,10 +295,17 @@ func _collect_modifiers() -> void:
 
 
 func _install_guards() -> void:
+	var root_bone := String(_definition.get_bone_name(&"root", &"Root"))
+	var head_bone := String(_definition.get_bone_name(&"head", &"Head"))
+	var arm_left := String(_definition.get_bone_name(&"upper_arm_left", &"Upper_Arm.L"))
+	var arm_right := String(_definition.get_bone_name(&"upper_arm_right", &"Upper_Arm.R"))
+	var leg_left := String(_definition.get_bone_name(&"thigh_left", &"Tigh.L"))
+	var leg_right := String(_definition.get_bone_name(&"thigh_right", &"Tigh.R"))
 	for skeleton in _skeletons:
 		var guard := PoseGuardModifier.new()
 		guard.name = &"PoseGuardModifier"
 		skeleton.add_child(guard)
+		guard.set_scale_bone_names(root_bone, head_bone, arm_left, arm_right, leg_left, leg_right)
 		guard.set_profiles(_profiles)
 		guard.set_active(true)
 		_guards.append(guard)
@@ -195,7 +375,7 @@ func _apply_authored_double_sided_cloth() -> void:
 	## outline next-pass, double-sided culling for authored cloth shells, and the
 	## original ALPHA-writing shader only for genuinely transparent eye surfaces.
 	_double_sided_cloth_surfaces = 0
-	if _visuals == null:
+	if _visuals == null or (_definition != null and not _definition.apply_authored_material_fix):
 		return
 	if _material_manager == null:
 		_material_manager = CharacterMaterialManager.new()
@@ -364,7 +544,10 @@ func SetJointPose(bone_name: StringName, rotation_degrees: Vector3) -> Character
 	if profile == null:
 		return CharacterCommandResult.unsupported(&"joint_not_profiled", "Bone '%s' has no configured guardrail profile." % name_str, {"bone": name_str})
 	var requested := Quaternion.from_euler(rotation_degrees * (PI / 180.0)).normalized()
-	var clamped := profile.clamp_delta(requested)
+	var resolved_axis := profile.resolve_twist_axis(_primary, _primary.find_bone(name_str))
+	if not _guards.is_empty():
+		resolved_axis = _guards[0].get_resolved_twist_axis(StringName(name_str))
+	var clamped := profile.clamp_delta_with_axis(requested, resolved_axis)
 	var was_clamped := absf(requested.dot(clamped)) < 0.9999
 	for guard in _guards:
 		guard.set_manual_delta(StringName(name_str), clamped)
@@ -439,12 +622,18 @@ func GetJointState(bone_name: StringName) -> Dictionary:
 		# rolled-back animation base between skeleton updates.
 		delta = _guards[0].get_evaluated_delta(bone_name, delta).normalized()
 		has_evaluated = true
+	var resolved_axis := Vector3.UP
+	if profile != null:
+		resolved_axis = profile.resolve_twist_axis(_primary, idx)
+		if not _guards.is_empty():
+			resolved_axis = _guards[0].get_resolved_twist_axis(bone_name)
+	var clamped_delta := profile.clamp_delta_with_axis(delta, resolved_axis) if profile != null else delta
 	var state := {
 		"found": true,
 		"bone": String(bone_name),
 		"delta_degrees": rad_to_deg(delta.get_angle()),
-		"clamped_delta_degrees": rad_to_deg(profile.clamp_delta(delta).get_angle()) if profile != null else rad_to_deg(delta.get_angle()),
-		"within_limit": profile.fits(delta) if profile != null else true,
+		"clamped_delta_degrees": rad_to_deg(clamped_delta.get_angle()),
+		"within_limit": profile.fits_with_axis(delta, resolved_axis) if profile != null else true,
 		"profiled": profile != null,
 		"from_evaluated_pass": has_evaluated,
 	}
@@ -454,6 +643,8 @@ func GetJointState(bone_name: StringName) -> Dictionary:
 		state["twist_limit_degrees"] = profile.twist_limit_degrees
 		state["hinge_min_degrees"] = profile.hinge_min_degrees
 		state["hinge_max_degrees"] = profile.hinge_max_degrees
+		state["twist_axis_auto"] = profile.auto_twist_axis
+		state["resolved_twist_axis"] = resolved_axis
 	return state
 
 
@@ -469,7 +660,7 @@ func Reach(hand: StringName, target_world: Vector3, pole_hint_world: Vector3 = V
 	_ensure_setup()
 	if _primary == null:
 		return CharacterCommandResult.blocked(&"rig_not_ready", "Character rig is not available.")
-	var chain_def: Array = ARM_CHAINS[key]
+	var chain_def: Array = _arm_chains[key]
 	var root_name: String = chain_def[1]
 	var mid_name: String = chain_def[2]
 	var end_name: String = chain_def[3]
@@ -512,7 +703,7 @@ func ReleaseReach(hand: StringName) -> CharacterCommandResult:
 	var key := _normalize_hand(hand)
 	if key == &"":
 		return CharacterCommandResult.blocked(&"invalid_hand", "Hand must be 'left' or 'right'.")
-	var chain_id: StringName = ARM_CHAINS[key][0]
+	var chain_id: StringName = _arm_chains[key][0]
 	for guard in _guards:
 		guard.clear_chain(chain_id)
 	return CharacterCommandResult.accepted(&"reach_released", "Arm IK target released.")
@@ -537,6 +728,57 @@ func GetTotalClampCount() -> int:
 	return total
 
 
+func GetJointViolations() -> Dictionary:
+	## Aggregated per-bone guardrail clamp counts from all skeleton modifiers.
+	var result: Dictionary = {}
+	for guard in _guards:
+		var counts := guard.get_violation_counts()
+		for bone_name in counts:
+			result[bone_name] = int(result.get(bone_name, 0)) + int(counts[bone_name])
+	return result
+
+
+func get_foot_contact_diagnostics() -> Dictionary:
+	## Last automatic foot-ground probe result and manual IK target presence.
+	return {
+		"placement_enabled": _foot_placement_enabled,
+		"left": {
+			"ground_probe_hit": bool(_foot_contact_hit.get(&"left", false)),
+			"correction_y": float(_foot_contact_correction.get(&"left", 0.0)),
+			"manual_target": _manual_foot_targets.has(&"left"),
+		},
+		"right": {
+			"ground_probe_hit": bool(_foot_contact_hit.get(&"right", false)),
+			"correction_y": float(_foot_contact_correction.get(&"right", 0.0)),
+			"manual_target": _manual_foot_targets.has(&"right"),
+		},
+	}
+
+
+func get_skeleton_orientation_diagnostics() -> Dictionary:
+	if _primary == null:
+		return {}
+	var skeleton_basis := _primary.global_transform.basis.orthonormalized()
+	return {
+		"up_axis": skeleton_basis.y.normalized(),
+		"forward_axis": skeleton_basis.z.normalized(),
+		"right_axis": skeleton_basis.x.normalized(),
+		"skeleton_origin": _primary.global_transform.origin,
+		"visual_yaw_degrees": rad_to_deg(wrapf(global_transform.basis.get_euler().y, -PI, PI)),
+		"skeleton_count": _skeletons.size(),
+	}
+
+
+func get_diagnostics_snapshot() -> Dictionary:
+	return {
+		"orientation": get_skeleton_orientation_diagnostics(),
+		"feet": get_foot_contact_diagnostics(),
+		"joint_violations": GetJointViolations(),
+		"total_joint_clamps": GetTotalClampCount(),
+		"definition": get_definition_diagnostics(),
+	}
+
+
 func GetLookTargetPaths() -> Dictionary:
 	var result := {}
 	if not _look_heads.is_empty():
@@ -558,9 +800,9 @@ func ClearLookAt() -> CharacterCommandResult:
 func SetFootPlacementEnabled(enabled: bool) -> CharacterCommandResult:
 	_foot_placement_enabled = enabled
 	if not enabled:
-		for side in FOOT_CHAINS:
+		for side in _foot_chains:
 			for guard in _guards:
-				guard.clear_chain(FOOT_CHAINS[side][0])
+				guard.clear_chain(_foot_chains[side][0])
 		_manual_foot_targets.clear()
 	return CharacterCommandResult.accepted(&"foot_placement", "Foot placement %s." % ("enabled" if enabled else "disabled"))
 
@@ -579,7 +821,7 @@ func SetFootTarget(side: StringName, target_world: Vector3, weight: float = 1.0)
 	_ensure_setup()
 	if _primary == null:
 		return CharacterCommandResult.blocked(&"rig_not_ready", "Character rig is not available.")
-	var chain_def: Array = FOOT_CHAINS[key]
+	var chain_def: Array = _foot_chains[key]
 	var root_name: String = chain_def[1]
 	var mid_name: String = chain_def[2]
 	var end_name: String = chain_def[3]
@@ -618,7 +860,7 @@ func ReleaseFootTarget(side: StringName) -> CharacterCommandResult:
 		return CharacterCommandResult.blocked(&"invalid_side", "Foot side must be 'left' or 'right'.")
 	_manual_foot_targets.erase(key)
 	for guard in _guards:
-		guard.clear_chain(FOOT_CHAINS[key][0])
+		guard.clear_chain(_foot_chains[key][0])
 	return CharacterCommandResult.accepted(&"foot_target_released", "Foot IK target released.")
 
 
@@ -658,7 +900,8 @@ func UpdateAutoLookTargets() -> void:
 	var best_head: Node3D = null
 	var best_distance := look_max_distance
 	var rig_pos := global_position
-	var head_idx := _primary.find_bone("Head")
+	var head_bone := String(_definition.get_bone_name(&"head", &"Head")) if _definition != null else "Head"
+	var head_idx := _primary.find_bone(head_bone)
 	var head_pos := _primary.global_transform * _primary.get_bone_global_pose(head_idx).origin if head_idx >= 0 else rig_pos
 	var forward := global_transform.basis.z.normalized()
 	var limit := cos(deg_to_rad(look_max_angle_degrees))
@@ -716,11 +959,17 @@ func _normalize_hand(value: StringName) -> StringName:
 func _update_foot_placement() -> void:
 	var any_auto := _foot_placement_enabled and _owner_body != null and _owner_body.is_on_floor()
 	if not any_auto and _manual_foot_targets.is_empty():
+		_foot_contact_hit[&"left"] = false
+		_foot_contact_hit[&"right"] = false
+		_foot_contact_correction[&"left"] = 0.0
+		_foot_contact_correction[&"right"] = 0.0
 		return
-	for side in FOOT_CHAINS:
+	for side in _foot_chains:
 		if _manual_foot_targets.has(side):
+			_foot_contact_hit[side] = false
+			_foot_contact_correction[side] = 0.0
 			continue
-		var chain_def: Array = FOOT_CHAINS[side]
+		var chain_def: Array = _foot_chains[side]
 		if not any_auto:
 			for guard in _guards:
 				guard.clear_chain(chain_def[0])
@@ -731,12 +980,16 @@ func _update_foot_placement() -> void:
 func _auto_foot_chain(side: StringName, chain_def: Array) -> void:
 	var end_i := _primary.find_bone(String(chain_def[3]))
 	if end_i < 0:
+		_foot_contact_hit[side] = false
+		_foot_contact_correction[side] = 0.0
 		return
 	var foot_world := _primary.global_transform * _primary.get_bone_global_pose(end_i).origin
 	var owner_pos := _owner_body.global_position
 	var current_offset := foot_world.y - owner_pos.y
 	var space := get_world_3d().direct_space_state
 	if space == null:
+		_foot_contact_hit[side] = false
+		_foot_contact_correction[side] = 0.0
 		return
 	var from := foot_world + Vector3.UP * (foot_ray_length * 0.5)
 	var to := foot_world - Vector3.UP * (foot_ray_length * 0.5)
@@ -744,6 +997,11 @@ func _auto_foot_chain(side: StringName, chain_def: Array) -> void:
 	query.exclude = [_owner_body.get_rid()]
 	query.collide_with_areas = false
 	var hit := space.intersect_ray(query)
+	if hit.is_empty():
+		_foot_contact_hit[side] = false
+		_foot_contact_correction[side] = 0.0
+	else:
+		_foot_contact_hit[side] = true
 	for guard in _guards:
 		if hit.is_empty():
 			guard.clear_chain(chain_def[0])
@@ -752,6 +1010,7 @@ func _auto_foot_chain(side: StringName, chain_def: Array) -> void:
 		var target := Vector3(foot_world.x, hit_pos.y + current_offset, foot_world.z)
 		var delta := target - foot_world
 		delta.y = clampf(delta.y, -foot_max_adjustment, foot_max_adjustment)
+		_foot_contact_correction[side] = delta.y
 		target = foot_world + delta
 		var weight := 1.0 if absf(delta.y) > 0.002 else 0.15
 		var root_i := _primary.find_bone(String(chain_def[1]))

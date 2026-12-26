@@ -1,0 +1,268 @@
+[gd_resource type="Resource" script_class="CharacterDefinition" format=3]
+
+[ext_resource type="Script" path="res://scripts/character/joint_profile.gd" id="1_rf513"]
+[ext_resource type="Script" path="res://scripts/character/movement_config.gd" id="2_r8iuq"]
+[ext_resource type="Script" path="res://scripts/character/character_definition.gd" id="3_gctt2"]
+[ext_resource type="PackedScene" path="res://scenes/scout_mannequin.tscn" id="4_xou7v"]
+
+[sub_resource type="Resource" id="Resource_mcn2x"]
+script = ExtResource("1_rf513")
+role = &"head"
+auto_twist_axis = true
+twist_reference_bone = &"Neck"
+swing_limit_degrees = 40.0
+twist_limit_degrees = 30.0
+max_speed_degrees = 2000.0
+display_name = "head"
+
+[sub_resource type="Resource" id="Resource_cwg8n"]
+script = ExtResource("1_rf513")
+role = &"neck"
+auto_twist_axis = true
+twist_reference_bone = &"Head"
+swing_limit_degrees = 30.0
+max_speed_degrees = 2000.0
+display_name = "neck"
+
+[sub_resource type="Resource" id="Resource_nop4s"]
+script = ExtResource("1_rf513")
+role = &"ribcage"
+auto_twist_axis = true
+twist_reference_bone = &"Neck"
+swing_limit_degrees = 28.0
+twist_limit_degrees = 20.0
+max_speed_degrees = 2000.0
+display_name = "ribcage"
+
+[sub_resource type="Resource" id="Resource_pv3iw"]
+script = ExtResource("1_rf513")
+role = &"waist"
+auto_twist_axis = true
+twist_reference_bone = &"Ribcage"
+swing_limit_degrees = 22.0
+twist_limit_degrees = 20.0
+max_speed_degrees = 2000.0
+display_name = "waist"
+
+[sub_resource type="Resource" id="Resource_owssa"]
+script = ExtResource("1_rf513")
+role = &"shoulder_left"
+auto_twist_axis = true
+twist_reference_bone = &"UpperArm_L"
+swing_limit_degrees = 25.0
+twist_limit_degrees = 15.0
+max_speed_degrees = 2000.0
+display_name = "shoulder_left"
+
+[sub_resource type="Resource" id="Resource_j55e1"]
+script = ExtResource("1_rf513")
+role = &"shoulder_right"
+auto_twist_axis = true
+twist_reference_bone = &"UpperArm_R"
+swing_limit_degrees = 25.0
+twist_limit_degrees = 15.0
+max_speed_degrees = 2000.0
+display_name = "shoulder_right"
+
+[sub_resource type="Resource" id="Resource_tko14"]
+script = ExtResource("1_rf513")
+role = &"upper_arm_left"
+auto_twist_axis = true
+twist_reference_bone = &"Forearm_L"
+swing_limit_degrees = 140.0
+twist_limit_degrees = 50.0
+max_speed_degrees = 2000.0
+display_name = "upper_arm_left"
+
+[sub_resource type="Resource" id="Resource_se3jk"]
+script = ExtResource("1_rf513")
+role = &"upper_arm_right"
+auto_twist_axis = true
+twist_reference_bone = &"Forearm_R"
+swing_limit_degrees = 140.0
+twist_limit_degrees = 50.0
+max_speed_degrees = 2000.0
+display_name = "upper_arm_right"
+
+[sub_resource type="Resource" id="Resource_7kvsf"]
+script = ExtResource("1_rf513")
+mode = 1
+role = &"lower_arm_left"
+hinge_axis = Vector3(-1, 0, 0)
+hinge_min_degrees = -5.0
+max_speed_degrees = 2000.0
+display_name = "lower_arm_left"
+
+[sub_resource type="Resource" id="Resource_q16le"]
+script = ExtResource("1_rf513")
+mode = 1
+role = &"lower_arm_right"
+hinge_axis = Vector3(-1, 0, 0)
+hinge_min_degrees = -5.0
+max_speed_degrees = 2000.0
+display_name = "lower_arm_right"
+
+[sub_resource type="Resource" id="Resource_rl5yj"]
+script = ExtResource("1_rf513")
+role = &"hand_left"
+auto_twist_axis = true
+twist_reference_bone = &"Forearm_L"
+swing_limit_degrees = 70.0
+twist_limit_degrees = 40.0
+max_speed_degrees = 2000.0
+display_name = "hand_left"
+
+[sub_resource type="Resource" id="Resource_rekk4"]
+script = ExtResource("1_rf513")
+role = &"hand_right"
+auto_twist_axis = true
+twist_reference_bone = &"Forearm_R"
+swing_limit_degrees = 70.0
+twist_limit_degrees = 40.0
+max_speed_degrees = 2000.0
+display_name = "hand_right"
+
+[sub_resource type="Resource" id="Resource_48wwx"]
+script = ExtResource("1_rf513")
+role = &"thigh_left"
+auto_twist_axis = true
+twist_reference_bone = &"Calf_L"
+swing_limit_degrees = 100.0
+twist_limit_degrees = 30.0
+max_speed_degrees = 2000.0
+display_name = "thigh_left"
+
+[sub_resource type="Resource" id="Resource_3n7rr"]
+script = ExtResource("1_rf513")
+role = &"thigh_right"
+auto_twist_axis = true
+twist_reference_bone = &"Calf_R"
+swing_limit_degrees = 100.0
+twist_limit_degrees = 30.0
+max_speed_degrees = 2000.0
+display_name = "thigh_right"
+
+[sub_resource type="Resource" id="Resource_38svd"]
+script = ExtResource("1_rf513")
+mode = 1
+role = &"shin_left"
+hinge_min_degrees = -5.0
+hinge_max_degrees = 140.0
+max_speed_degrees = 2000.0
+display_name = "shin_left"
+
+[sub_resource type="Resource" id="Resource_d52l5"]
+script = ExtResource("1_rf513")
+mode = 1
+role = &"shin_right"
+hinge_min_degrees = -5.0
+hinge_max_degrees = 140.0
+max_speed_degrees = 2000.0
+display_name = "shin_right"
+
+[sub_resource type="Resource" id="Resource_3m6f7"]
+script = ExtResource("1_rf513")
+role = &"foot_left"
+auto_twist_axis = true
+twist_reference_bone = &"Toe_L"
+swing_limit_degrees = 50.0
+max_speed_degrees = 2000.0
+display_name = "foot_left"
+
+[sub_resource type="Resource" id="Resource_jnsdc"]
+script = ExtResource("1_rf513")
+role = &"foot_right"
+auto_twist_axis = true
+twist_reference_bone = &"Toe_R"
+swing_limit_degrees = 50.0
+max_speed_degrees = 2000.0
+display_name = "foot_right"
+
+[sub_resource type="Resource" id="Resource_jhmrw"]
+script = ExtResource("1_rf513")
+role = &"eye_left"
+swing_limit_degrees = 35.0
+twist_limit_degrees = 15.0
+max_speed_degrees = 2000.0
+display_name = "eye_left"
+
+[sub_resource type="Resource" id="Resource_iwltb"]
+script = ExtResource("1_rf513")
+role = &"eye_right"
+swing_limit_degrees = 35.0
+twist_limit_degrees = 15.0
+max_speed_degrees = 2000.0
+display_name = "eye_right"
+
+[sub_resource type="Resource" id="Resource_d0ge8"]
+script = ExtResource("2_r8iuq")
+walk_speed = 1.15
+run_speed = 2.6
+sprint_speed = 3.8
+dash_speed = 6.0
+acceleration = 12.0
+deceleration = 16.0
+rotation_speed_degrees = 820.0
+jump_height = 0.82
+step_height = 0.22
+landing_soft_impact = 2.8
+landing_normal_impact = 8.0
+landing_hard_impact = 11.5
+unstable_landing_impact = 13.5
+
+[resource]
+script = ExtResource("3_gctt2")
+character_id = &"scout_mannequin"
+display_name = "Scout Mannequin"
+visual_scene = ExtResource("4_xou7v")
+supports_appearance = false
+apply_authored_material_fix = false
+height_m = 1.4
+capsule_radius = 0.22
+capsule_height = 1.38
+camera_follow_height = 1.1
+foot_ray_length = 0.85
+foot_max_adjustment = 0.2
+look_max_distance = 7.0
+movement_config = SubResource("Resource_d0ge8")
+skeleton_paths = Array[NodePath]([NodePath("ScoutSkeleton")])
+bone_roles = {
+&"eye_left": &"Eye_L",
+&"eye_right": &"Eye_R",
+&"foot_left": &"Ankle_L",
+&"foot_right": &"Ankle_R",
+&"hand_left": &"Palm_L",
+&"hand_right": &"Palm_R",
+&"head": &"Head",
+&"lower_arm_left": &"Forearm_L",
+&"lower_arm_right": &"Forearm_R",
+&"neck": &"Neck",
+&"pelvis": &"Pelvis",
+&"ribcage": &"Ribcage",
+&"root": &"Root",
+&"shin_left": &"Calf_L",
+&"shin_right": &"Calf_R",
+&"shoulder_left": &"Shoulder_L",
+&"shoulder_right": &"Shoulder_R",
+&"thigh_left": &"Thigh_L",
+&"thigh_right": &"Thigh_R",
+&"toe_left": &"Toe_L",
+&"toe_right": &"Toe_R",
+&"torso": &"Torso",
+&"upper_arm_left": &"UpperArm_L",
+&"upper_arm_right": &"UpperArm_R",
+&"waist": &"Waist"
+}
+joint_profiles = Array[ExtResource("1_rf513")]([SubResource("Resource_mcn2x"), SubResource("Resource_cwg8n"), SubResource("Resource_nop4s"), SubResource("Resource_pv3iw"), SubResource("Resource_owssa"), SubResource("Resource_j55e1"), SubResource("Resource_tko14"), SubResource("Resource_se3jk"), SubResource("Resource_7kvsf"), SubResource("Resource_q16le"), SubResource("Resource_rl5yj"), SubResource("Resource_rekk4"), SubResource("Resource_48wwx"), SubResource("Resource_3n7rr"), SubResource("Resource_38svd"), SubResource("Resource_d52l5"), SubResource("Resource_3m6f7"), SubResource("Resource_jnsdc"), SubResource("Resource_jhmrw"), SubResource("Resource_iwltb")])
+animation_clips = {
+&"air": &"Scout_Jump",
+&"idle": &"Scout_Idle",
+&"landing": &"Scout_Land",
+&"run": &"Scout_Run",
+&"sprint": &"Scout_Sprint",
+&"start": &"Scout_Walk_Start",
+&"stop_left": &"Scout_Walk_Stop_L",
+&"stop_right": &"Scout_Walk_Stop_R",
+&"walk": &"Scout_Walk"
+}
+walk_reference_speed = 1.25

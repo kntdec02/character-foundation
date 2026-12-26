@@ -11,6 +11,8 @@ extends Control
 @export var show_capsule: bool = true
 @export var show_ik_targets: bool = true
 @export var show_hud_text: bool = true
+## Optional motion/contact/definition diagnostics (still gated by debug_enabled).
+@export var show_motion_diagnostics: bool = true
 
 var _playground: CharacterPlayground
 var _player: CharacterController
@@ -150,15 +152,46 @@ func _draw() -> void:
 				if not camera.is_position_behind(bottom) and not camera.is_position_behind(top):
 					draw_line(camera.unproject_position(bottom), camera.unproject_position(top), Color(1.0, 0.48, 0.62, 0.72), 1.4, true)
 					capsule_lines += 1
+	var hud_line_count := 0
 	if show_hud_text:
 		var font := ThemeDB.fallback_font
 		if font != null:
+			var snapshot: Dictionary = _player.get_physical_snapshot()
 			var lines := PackedStringArray()
-			lines.append("DEBUG  [F3]  %s  |  tier: %s" % [String(_player.get_state_name()), str(_rig.GetLookTargetPaths().get("manual", false))])
-			lines.append("bones: %d/%d   lines: %d   IK chains: %d" % [skeleton_points, _rig.get_primary_skeleton().get_bone_count() if _rig.get_primary_skeleton() != null else 0, skeleton_lines, chain_lines])
-			lines.append("capsule lines: %d   guards: %d   clamps: %d" % [capsule_lines, _rig.get_guards().size(), _rig.GetTotalClampCount()])
+			lines.append("DEBUG  [F3]  %s/%s  |  look manual: %s" % [String(snapshot.get("state", &"")), String(snapshot.get("gait", &"")), str(_rig.GetLookTargetPaths().get("manual", false))])
+			lines.append("bones: %d/%d   lines: %d   IK chains: %d   capsule lines: %d   guards: %d" % [skeleton_points, _rig.get_primary_skeleton().get_bone_count() if _rig.get_primary_skeleton() != null else 0, skeleton_lines, chain_lines, capsule_lines, _rig.get_guards().size()])
+			if show_motion_diagnostics:
+				var normal: Vector3 = snapshot.get("floor_normal", Vector3.UP) as Vector3
+				var feet: Dictionary = snapshot.get("feet", {}) as Dictionary
+				var left_foot: Dictionary = feet.get("left", {}) as Dictionary
+				var right_foot: Dictionary = feet.get("right", {}) as Dictionary
+				var shape: Dictionary = snapshot.get("collision_shape", {}) as Dictionary
+				var timing: Dictionary = snapshot.get("timing", {}) as Dictionary
+				var violations: Dictionary = snapshot.get("joint_violations", {}) as Dictionary
+				var perf := _player.get_node_or_null("Performance") as PerformanceManager
+				var perf_stats: Dictionary = perf.GetStats() if perf != null else {}
+				lines.append("contact %s  normal (%.2f,%.2f,%.2f)  slope %.1f  bal %s x%.2f  recovery %.2fs" % [
+					"ground" if bool(snapshot.get("grounded", false)) else "air",
+					normal.x, normal.y, normal.z, float(snapshot.get("slope_degrees", 0.0)),
+					String(snapshot.get("balance_state", &"")), float(snapshot.get("balance_control_scale", 1.0)),
+					float(snapshot.get("recovery_remaining", 0.0))])
+				lines.append("vel h %.2f v %.2f  landing %s  feet L %s R %s  joint clamps %d/%d" % [
+					float(snapshot.get("horizontal_speed", 0.0)), float(snapshot.get("vertical_speed", 0.0)),
+					String(snapshot.get("landing_kind", &"none")),
+					"hit" if bool(left_foot.get("ground_probe_hit", false)) else ("ik" if bool(left_foot.get("manual_target", false)) else "off"),
+					"hit" if bool(right_foot.get("ground_probe_hit", false)) else ("ik" if bool(right_foot.get("manual_target", false)) else "off"),
+					int(snapshot.get("total_joint_clamps", 0)), violations.size()])
+				lines.append("capsule %.2fx%.2f  yaw %.0f  anim %s  tick %.2fms (max %.2f)  fps %.0f draw %d" % [
+					float(shape.get("radius", 0.0)), float(shape.get("height", 0.0)),
+					float((snapshot.get("orientation", {}) as Dictionary).get("visual_yaw_degrees", 0.0)),
+					String((snapshot.get("animation", {}) as Dictionary).get("animation", "")),
+					float(timing.get("avg_physics_usec", 0)) / 1000.0, float(timing.get("max_physics_usec", 0)) / 1000.0,
+					float(perf_stats.get("fps", 0.0)), int(perf_stats.get("draw_calls", 0))])
+				lines.append("diagnostics: %s  violations tracked %d  tier %s" % [
+					String(snapshot.get("character_id", "")), violations.size(), String(perf_stats.get("tier_name", ""))])
+			hud_line_count = lines.size()
 			var origin := Vector2(16.0, 96.0)
-			draw_rect(Rect2(origin - Vector2(8.0, 20.0), Vector2(480.0, 22.0 * lines.size() + 16.0)), Color(0.04, 0.05, 0.08, 0.72), true)
+			draw_rect(Rect2(origin - Vector2(8.0, 20.0), Vector2(980.0, 22.0 * lines.size() + 16.0)), Color(0.04, 0.05, 0.08, 0.72), true)
 			for i in lines.size():
 				draw_string(font, origin + Vector2(0.0, 22.0 * i), lines[i], HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color(0.9, 0.97, 1.0, 0.95))
 	_last_counts = {
@@ -167,6 +200,7 @@ func _draw() -> void:
 		"skeleton_lines": skeleton_lines,
 		"chain_lines": chain_lines,
 		"capsule_lines": capsule_lines,
+		"hud_lines": hud_line_count,
 	}
 
 
@@ -189,6 +223,7 @@ func get_overlay_snapshot() -> Dictionary:
 				if not camera.is_position_behind(pos):
 					skeleton_points += 1
 		chain_lines = _rig.GetDebugChains().size()
+	var snapshot: Dictionary = _player.get_physical_snapshot()
 	return {
 		"enabled": true,
 		"camera_found": camera != null,
@@ -196,4 +231,20 @@ func get_overlay_snapshot() -> Dictionary:
 		"chain_lines": chain_lines,
 		"guards": _rig.get_guards().size() if _rig != null else 0,
 		"last_draw": _last_counts.duplicate(true),
+		"diagnostics": {
+			"character_id": snapshot.get("character_id", ""),
+			"state": snapshot.get("state", ""),
+			"grounded": snapshot.get("grounded", false),
+			"floor_normal": snapshot.get("floor_normal", Vector3.UP),
+			"horizontal_speed": snapshot.get("horizontal_speed", 0.0),
+			"vertical_speed": snapshot.get("vertical_speed", 0.0),
+			"balance_state": snapshot.get("balance_state", ""),
+			"landing_kind": snapshot.get("landing_kind", ""),
+			"collision_shape": snapshot.get("collision_shape", {}),
+			"orientation": snapshot.get("orientation", {}),
+			"feet": snapshot.get("feet", {}),
+			"joint_violations": snapshot.get("joint_violations", {}),
+			"total_joint_clamps": snapshot.get("total_joint_clamps", 0),
+			"timing": snapshot.get("timing", {}),
+		},
 	}

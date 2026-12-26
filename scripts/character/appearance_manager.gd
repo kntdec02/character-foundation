@@ -69,15 +69,16 @@ var _setup_done: bool = false
 var _state_applied: bool = false
 var _startup_load_attempted: bool = false
 var _startup_save_status: String = "defaults"
+var _appearance_supported: bool = true
 
 
 func _ready() -> void:
-	_ensure_setup()
-	call_deferred("_deferred_initial_apply")
+	if _ensure_setup():
+		call_deferred("_deferred_initial_apply")
 
 
 func _deferred_initial_apply() -> void:
-	if _state_applied or _startup_load_attempted:
+	if not _appearance_supported or _state_applied or _startup_load_attempted:
 		return
 	_startup_load_attempted = true
 	# Restart persistence: if the user saved a look (including Model & Clothing
@@ -116,7 +117,7 @@ func get_startup_save_status() -> String:
 
 func _ensure_setup() -> bool:
 	if _setup_done:
-		return true
+		return _appearance_supported
 	_setup_done = true
 	_rig = get_node_or_null(rig_path) as CharacterRig
 	_controller = get_node_or_null(controller_path) as CharacterController
@@ -125,9 +126,15 @@ func _ensure_setup() -> bool:
 	if _controller == null and get_parent() is CharacterController:
 		_controller = get_parent() as CharacterController
 	if _rig == null:
+		_appearance_supported = false
 		push_error("AppearanceManager: CharacterRig (ModelPivot) not found.")
 		return false
 	_rig._ensure_setup()
+	if not _rig.supports_appearance():
+		_appearance_supported = false
+		set_process(false)
+		return false
+	_appearance_supported = true
 	_face_animator = _rig.get_face_animator()
 	_primary_skeleton = _rig.get_primary_skeleton()
 	if _primary_skeleton == null:

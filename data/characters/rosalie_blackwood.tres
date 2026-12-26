@@ -1,0 +1,189 @@
+[gd_resource type="Resource" script_class="CharacterDefinition" format=3]
+
+[ext_resource type="Script" path="res://scripts/character/joint_profile.gd" id="1_1qp07"]
+[ext_resource type="Script" path="res://scripts/character/movement_config.gd" id="2_jnc1h"]
+[ext_resource type="Script" path="res://scripts/character/character_definition.gd" id="3_r4yeg"]
+[ext_resource type="PackedScene" path="res://scenes/rosalie_blackwood.tscn" id="4_ewcee"]
+
+[sub_resource type="Resource" id="Resource_a8cwa"]
+script = ExtResource("1_1qp07")
+role = &"head"
+twist_limit_degrees = 55.0
+display_name = "head"
+
+[sub_resource type="Resource" id="Resource_ksdcr"]
+script = ExtResource("1_1qp07")
+role = &"neck"
+swing_limit_degrees = 30.0
+display_name = "neck"
+
+[sub_resource type="Resource" id="Resource_rbvsi"]
+script = ExtResource("1_1qp07")
+role = &"ribcage"
+swing_limit_degrees = 30.0
+display_name = "ribcage"
+
+[sub_resource type="Resource" id="Resource_3bn0s"]
+script = ExtResource("1_1qp07")
+role = &"waist"
+swing_limit_degrees = 22.0
+twist_limit_degrees = 20.0
+display_name = "waist"
+
+[sub_resource type="Resource" id="Resource_eshau"]
+script = ExtResource("1_1qp07")
+role = &"shoulder_left"
+swing_limit_degrees = 25.0
+twist_limit_degrees = 15.0
+display_name = "shoulder_left"
+
+[sub_resource type="Resource" id="Resource_8dlqe"]
+script = ExtResource("1_1qp07")
+role = &"shoulder_right"
+swing_limit_degrees = 25.0
+twist_limit_degrees = 15.0
+display_name = "shoulder_right"
+
+[sub_resource type="Resource" id="Resource_h1tcv"]
+script = ExtResource("1_1qp07")
+role = &"upper_arm_left"
+swing_limit_degrees = 140.0
+twist_limit_degrees = 95.0
+display_name = "upper_arm_left"
+
+[sub_resource type="Resource" id="Resource_at5dk"]
+script = ExtResource("1_1qp07")
+role = &"upper_arm_right"
+swing_limit_degrees = 140.0
+twist_limit_degrees = 95.0
+display_name = "upper_arm_right"
+
+[sub_resource type="Resource" id="Resource_1aws8"]
+script = ExtResource("1_1qp07")
+mode = 1
+role = &"lower_arm_left"
+hinge_axis = Vector3(0.5480679, 0, 0.8364339)
+display_name = "lower_arm_left"
+
+[sub_resource type="Resource" id="Resource_0irhg"]
+script = ExtResource("1_1qp07")
+mode = 1
+role = &"lower_arm_right"
+hinge_axis = Vector3(0.5480679, 0, -0.8364339)
+display_name = "lower_arm_right"
+
+[sub_resource type="Resource" id="Resource_4etis"]
+script = ExtResource("1_1qp07")
+role = &"hand_left"
+swing_limit_degrees = 85.0
+twist_limit_degrees = 85.0
+display_name = "hand_left"
+
+[sub_resource type="Resource" id="Resource_5jj06"]
+script = ExtResource("1_1qp07")
+role = &"hand_right"
+swing_limit_degrees = 85.0
+twist_limit_degrees = 85.0
+display_name = "hand_right"
+
+[sub_resource type="Resource" id="Resource_2kdkn"]
+script = ExtResource("1_1qp07")
+role = &"thigh_left"
+swing_limit_degrees = 110.0
+twist_limit_degrees = 30.0
+display_name = "thigh_left"
+
+[sub_resource type="Resource" id="Resource_i6x15"]
+script = ExtResource("1_1qp07")
+role = &"thigh_right"
+swing_limit_degrees = 110.0
+twist_limit_degrees = 30.0
+display_name = "thigh_right"
+
+[sub_resource type="Resource" id="Resource_r6fwg"]
+script = ExtResource("1_1qp07")
+mode = 1
+role = &"shin_left"
+hinge_axis = Vector3(-0.99269027, 0, -0.12069003)
+hinge_min_degrees = -15.0
+hinge_max_degrees = 140.0
+display_name = "shin_left"
+
+[sub_resource type="Resource" id="Resource_jvsst"]
+script = ExtResource("1_1qp07")
+mode = 1
+role = &"shin_right"
+hinge_axis = Vector3(-0.99269027, 0, 0.12069003)
+hinge_min_degrees = -15.0
+hinge_max_degrees = 140.0
+display_name = "shin_right"
+
+[sub_resource type="Resource" id="Resource_p7gv6"]
+script = ExtResource("1_1qp07")
+role = &"foot_left"
+swing_limit_degrees = 55.0
+display_name = "foot_left"
+
+[sub_resource type="Resource" id="Resource_v6j7t"]
+script = ExtResource("1_1qp07")
+role = &"foot_right"
+swing_limit_degrees = 55.0
+display_name = "foot_right"
+
+[sub_resource type="Resource" id="Resource_50rhf"]
+script = ExtResource("1_1qp07")
+role = &"eye_left"
+swing_limit_degrees = 35.0
+twist_limit_degrees = 15.0
+display_name = "eye_left"
+
+[sub_resource type="Resource" id="Resource_001g6"]
+script = ExtResource("1_1qp07")
+role = &"eye_right"
+swing_limit_degrees = 35.0
+twist_limit_degrees = 15.0
+display_name = "eye_right"
+
+[sub_resource type="Resource" id="Resource_5bo2v"]
+script = ExtResource("2_jnc1h")
+
+[resource]
+script = ExtResource("3_r4yeg")
+visual_scene = ExtResource("4_ewcee")
+movement_config = SubResource("Resource_5bo2v")
+skeleton_paths = Array[NodePath]([NodePath("Armature/Skeleton3D"), NodePath("Armature_001/Skeleton3D")])
+bone_roles = {
+&"eye_left": &"Mch_Eye.L",
+&"eye_right": &"Mch_Eye.R",
+&"foot_left": &"Foot.L",
+&"foot_right": &"Foot.R",
+&"hand_left": &"Hand.L",
+&"hand_right": &"Hand.R",
+&"head": &"Head",
+&"lower_arm_left": &"Lower_Arm.L",
+&"lower_arm_right": &"Lower_Arm.R",
+&"neck": &"Neck",
+&"pelvis": &"Pelvis",
+&"ribcage": &"Ribcage",
+&"root": &"Root",
+&"shin_left": &"Shin.L",
+&"shin_right": &"Shin.R",
+&"shoulder_left": &"Shoulder.L",
+&"shoulder_right": &"Shoulder.R",
+&"thigh_left": &"Tigh.L",
+&"thigh_right": &"Tigh.R",
+&"toe_left": &"Toe.L",
+&"toe_right": &"Toe.R",
+&"torso": &"Torso",
+&"upper_arm_left": &"Upper_Arm.L",
+&"upper_arm_right": &"Upper_Arm.R",
+&"waist": &"Waist"
+}
+joint_profiles = Array[ExtResource("1_1qp07")]([SubResource("Resource_a8cwa"), SubResource("Resource_ksdcr"), SubResource("Resource_rbvsi"), SubResource("Resource_3bn0s"), SubResource("Resource_eshau"), SubResource("Resource_8dlqe"), SubResource("Resource_h1tcv"), SubResource("Resource_at5dk"), SubResource("Resource_1aws8"), SubResource("Resource_0irhg"), SubResource("Resource_4etis"), SubResource("Resource_5jj06"), SubResource("Resource_2kdkn"), SubResource("Resource_i6x15"), SubResource("Resource_r6fwg"), SubResource("Resource_jvsst"), SubResource("Resource_p7gv6"), SubResource("Resource_v6j7t"), SubResource("Resource_50rhf"), SubResource("Resource_001g6")])
+animation_clips = {
+&"idle": &"Idle",
+&"start": &"Walk_Start",
+&"stop_left": &"Walk_Stop_Left",
+&"stop_right": &"Walk_Stop_Right",
+&"walk": &"Walk"
+}
