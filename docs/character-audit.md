@@ -769,3 +769,44 @@ The following changes are justified directly by the findings above:
 5. Keep mobile gesture handling and visibility/customization regressions intact,
    add optional diagnostics to the existing overlay/Diagnostics tab, and record
    measured host results plus honest device limits.
+
+## 8. Phase 1 universal foundation delivery (2026-12-26)
+
+Phase 1 implementation completed on `feature/character-foundation` after the
+root-cause audit above. The full delivery record is
+[phase1-universal-foundation.md](phase1-universal-foundation.md).
+
+- **Root-cause landing fix:** explicit ground-contact and landing assessment now
+  distinguishes soft/normal/running/hard/unstable landings from measured impact
+  and floor normal. Moving landings resume momentum-appropriate locomotion
+  directly; normal jumps stay stable; hard/unstable conditions alone trigger
+  bounded balance recovery/control scaling. The controlled diagnostic finishes
+  `idle_jump` 6.17 m/s normal, `walk_jump_hold`/`run_jump_hold` 6.17 m/s moving
+  resume, air-release to Idle, and a 3.6 m moving drop at 12.00 m/s classified
+  `hard` with scale 0.65, compression 0.08 and 0.28 s recovery to stable, with
+  zero joint violations in all five runs.
+- **Universality:** `CharacterDefinition` data drives Rosalie and a generated
+  25-bone Scout mannequin (different proportions, names, skeleton mapping,
+  primitive attachments and authored code clips). `JointProfile` resolves
+  longitudinal axes from actual rest skeletons, fixes pure-twist swing
+  decomposition, records violations and repairs non-finite rotations.
+  `CharacterSwitcher` moves position/facing between complete isolated character
+  stacks. Rosalie's authored Head look and Walk reaches were measured against
+  the corrected guardrail and their data limits/margins adjusted so preserved
+  Mode 5 poses do not clip per frame; Scout start/air/handoff clips were made
+  pose-continuous and its authored clips stay inside its limits.
+- **Mobile/input/diagnostics:** gait-aware desktop/touch intent is preserved;
+  existing panel scroll/tap arbitration, interruption cancellation and
+  gameplay/UI separation regressions remain green. Opt-in HUD/snapshot
+  diagnostics cover movement state, contact, velocity, normal, balance,
+  collision shape, skeleton orientation, joint violations, foot probes and
+  timing.
+- **Verification boundary:** local foundation suite **PASS 1,841 checks, 0
+  failures, 13/13 sentinels** (three consecutive clean runs); both smoke tests
+  and isolated startup `write`/`read`/`invalid` phases pass. Host headless
+  physics-tick averages were 234.5–324.9 µs with maxima 375–1745 µs across the
+  five landing scenarios; these are not Android frame-pacing measurements. No
+  physical Android device/GPU is available, so Mobile/Vulkan visuals, touch
+  feel, layout, sustained FPS and thermal behavior remain unverified on
+  hardware. Hosted CI/APK evidence for the Phase 1 version `1.3.0-phase1`
+  (code 3) is recorded in the delivery document and plan diary after the run.

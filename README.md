@@ -99,7 +99,7 @@ manual morph layer in `scripts/FaceAnimator.gd`.
   `4.5–5.0 m` co-located high/low overlap.
 - **Documentation and tests** — see `docs/character-audit.md` and
   `docs/character-plan.md`; the automated suite is
-   `tests/test_character_foundation.gd` (1,633 checks) plus player/playground
+   `tests/test_character_foundation.gd` (1,841 checks) plus player/playground
   smoke tests. Assets and provenance are documented there; Configura was
   assessed remotely and not vendored. The primitive test ribbons are original
   MIT-licensed project assets.
@@ -109,7 +109,7 @@ manual morph layer in `scripts/FaceAnimator.gd`.
   `tests/test_character_foundation.gd`, `tests/smoke_player.gd`,
   `tests/smoke_playground.gd` and the legacy `scenes/demo.tscn` smoke run,
   checks logs for runtime errors and completion sentinels (including the exact
-   1,633-check count and 12/12 sections), verifies restart persistence in three
+   1,841-check count and 13/13 sections), verifies restart persistence in three
    separate processes, builds a signed debug
   APK, validates its signature/manifest/ARM64 payload, and uploads the
   `test-reports` and `rosalie-character-foundation-android-debug` artifacts.
@@ -118,6 +118,10 @@ manual morph layer in `scripts/FaceAnimator.gd`.
   (`ANDROID_DEBUG_KEYSTORE_BASE64`, `ANDROID_DEBUG_KEYSTORE_PASSWORD`,
   optional `ANDROID_DEBUG_KEY_ALIAS`); when unset, CI generates an ephemeral
   debug keystore. No keystore or password is committed.
+
+### Phase 1 universal character foundation
+
+Data-authored `CharacterDefinition` resources now drive Rosalie Blackwood and a second, legitimately generated 25-bone Scout mannequin with different proportions, names and clips. The same controller, rig, guardrails, landing/balance and locomotion code serves both; `CharacterSwitcher` activates one complete character stack at a time. Landing recovery, gait/step/coyote support and opt-in diagnostics are covered by the 1,841-check suite. See [Phase 1 universal foundation delivery](docs/phase1-universal-foundation.md) for measured host results, APK/host limitations and Phase 2 boundaries.
 
 ### Android build
 

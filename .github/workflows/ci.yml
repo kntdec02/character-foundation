@@ -193,7 +193,7 @@ jobs:
             --exit-code "$status" \
             --require "Godot Engine v$GODOT_TEMPLATE_VERSION"
 
-      - name: Run character foundation automated suite (1,633 checks)
+      - name: Run character foundation automated suite (1,841 checks)
         run: |
           set -euo pipefail
           status=0
@@ -204,8 +204,8 @@ jobs:
             --log build/ci-logs/test_character_foundation.log \
             --exit-code "$status" \
             --require "Godot Engine v$GODOT_TEMPLATE_VERSION" \
-            --require "SENTINELS: 12/12 test sections reached their completion sentinel." \
-            --require-regex '^PASS: 1633 checks, 0 failures\.$'
+            --require "SENTINELS: 13/13 test sections reached their completion sentinel." \
+            --require-regex '^PASS: 1841 checks, 0 failures\.$'
 
       - name: Verify appearance persistence across fresh processes
         run: |

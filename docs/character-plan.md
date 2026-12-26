@@ -329,3 +329,37 @@ playtest is still required before claiming visual/touch/layout defects resolved.
 Delivery record and device acceptance checklist: [Mode 5 mobile delivery](mode5-mobile-delivery.md).
 Physical GPU, finger ergonomics and sustained Android performance remain to be
 verified with this APK, separately from the confirmed diagnostic Mode 5 test.
+
+## Development diary — Phase 1 universal foundation (2026-12-26)
+
+- Fixed the landing stumble at its state/animation source: ground contact now
+  records impact/normal/slope, moving landings resume the locomotion cycle at
+  momentum-appropriate cadence instead of replaying slow `Walk_Start`, and
+  hard/unstable landings alone use bounded balance recovery. Added gait-aware
+  walk/run/sprint movement, acceleration/deceleration, coyote time and
+  grounded step-up with regression coverage for walls, ramps, steep slopes,
+  steps, ledges, repeated jumps, hard landings and rapid interruptions.
+- Added `CharacterDefinition` as the data-authored character contract, with
+  generated Rosalie and Scout (25-bone procedural mannequin) definitions,
+  semantic bone-role mapping, skeleton/clip mapping, movement parameters and
+  joint profiles. `CharacterSwitcher` activates one complete character stack at
+  a time; diagnostics are opt-in and preserve existing performance/UI controls.
+- Corrected `JointProfile` swing-twist decomposition to clamp the original
+  twist before computing swing; added auto axis resolution from rest bones and
+  violation/non-finite diagnostics. Measured authored Rosalie look-at and Walk
+  reaches against the corrected limits and adjusted data margins so preserved
+  Mode 5 poses do not clamp; Scout start/air/handoff clips were made
+  pose-continuous, verified by repeated runs with zero unexpected violations.
+- Automated suite is now **1,841 checks / 13 sentinel sections**, all passing
+  (three consecutive clean local runs). Smoke tests and isolated fresh-process
+  startup persistence (`write`/`read`/`invalid`) pass. Reproducible host landing
+  evidence and timing measurements are in
+  [phase1-universal-foundation.md](phase1-universal-foundation.md).
+- Phase 2 seams were kept deliberately narrow: definition/clip/role lookup,
+  active-stack switcher and opt-in diagnostics only. Action SDK, AI
+  choreography, importable customization, modular clothing/accessories,
+  universal packs, gameplay environment interactions and procedural worlds are
+  documented boundaries, not implemented.
+- Android identity bumps to `1.3.0-phase1` / version code 3 for hosted export
+  verification. Physical-device GPU/touch/FPS/thermal validation remains
+  outstanding and is not claimed from headless host evidence.
