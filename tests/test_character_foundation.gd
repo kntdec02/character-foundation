@@ -3688,7 +3688,7 @@ func _test_universal_definitions() -> void:
 	if _check(rosalie_def != null, "Rosalie controller resolves a CharacterDefinition"):
 		_expect(rosalie_def.validate(), CharacterCommandResult.Status.ACCEPTED, &"definition_valid", "Rosalie definition validates")
 		_check(rosalie_def.character_id == &"rosalie_blackwood" and rosalie_def.supports_appearance and rosalie_def.apply_authored_material_fix, "Rosalie definition preserves identity and appearance capabilities")
-		_check(rosalie_def.visual_scene != null and rosalie_def.visual_scene.resource_path == "res://scenes/rosalie_blackwood.tscn", "Rosalie definition references the authored visual scene")
+		_check(rosalie_def.get_visual_scene_path() == "res://scenes/rosalie_blackwood.tscn" and rosalie_def.load_visual_scene() != null, "Rosalie definition references the authored visual scene")
 		_check(is_equal_approx(rosalie_def.height_m, 1.72) and is_equal_approx(rosalie_def.capsule_height, 1.72) and is_equal_approx(rosalie_def.capsule_radius, 0.3), "Rosalie definition carries body/collision dimensions")
 		_check(rosalie_def.movement_config != null and is_equal_approx(rosalie_def.movement_config.run_speed, default_config.run_speed), "Rosalie definition carries movement configuration")
 		_check(rosalie_def.get_bone_name(&"thigh_left") == &"Tigh.L" and rosalie_def.get_bone_name(&"upper_arm_left") == &"Upper_Arm.L" and rosalie_def.get_bone_name(&"foot_right") == &"Foot.R", "Rosalie semantic bone roles map to authored bones")
@@ -3737,7 +3737,7 @@ func _test_universal_definitions() -> void:
 		return
 	_expect(scout_def.validate(), CharacterCommandResult.Status.ACCEPTED, &"definition_valid", "Scout definition validates")
 	_check(scout_def.character_id == &"scout_mannequin" and not scout_def.supports_appearance and not scout_def.apply_authored_material_fix, "Scout definition selects its own capabilities")
-	_check(scout_def.visual_scene != null and scout_def.visual_scene.resource_path == "res://scenes/scout_mannequin.tscn", "Scout definition references the generated mannequin scene")
+	_check(scout_def.get_visual_scene_path() == "res://scenes/scout_mannequin.tscn" and scout_def.load_visual_scene() != null, "Scout definition references the generated mannequin scene")
 	_check(is_equal_approx(scout_def.height_m, 1.40) and is_equal_approx(scout_def.capsule_height, 1.38) and is_equal_approx(scout_def.capsule_radius, 0.22), "Scout has different proportions from Rosalie")
 	_check(scout_def.movement_config != null and is_equal_approx(scout_def.movement_config.walk_speed, 1.15) and is_equal_approx(scout_def.movement_config.run_speed, 2.6) and is_equal_approx(scout_def.movement_config.sprint_speed, 3.8), "Scout movement speeds come from its definition data")
 	_check(scout_def.get_bone_name(&"thigh_left") == &"Thigh_L" and scout_def.get_bone_name(&"lower_arm_left") == &"Forearm_L" and scout_def.get_bone_name(&"foot_left") == &"Ankle_L", "Scout semantic roles map to differently named bones")

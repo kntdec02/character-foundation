@@ -117,19 +117,22 @@ func _prepare_definition_nodes() -> void:
 	var pivot := get_node_or_null(model_pivot_path) as CharacterRig
 	if pivot != null:
 		pivot.set_definition(_definition)
-		if _definition.visual_scene != null:
+		var visual_path := _definition.get_visual_scene_path()
+		if visual_path != "":
 			var visual_name := String(_definition.visuals_node_path).get_file()
 			if visual_name == "":
 				visual_name = "Visuals"
 			var current := pivot.get_node_or_null(NodePath(visual_name))
 			var current_path := current.scene_file_path if current != null else ""
-			if current == null or current_path != _definition.visual_scene.resource_path:
-				if current != null:
-					pivot.remove_child(current)
-					current.free()
-				var instance := _definition.visual_scene.instantiate()
-				instance.name = StringName(visual_name)
-				pivot.add_child(instance)
+			if current == null or current_path != visual_path:
+				var visual_scene := _definition.load_visual_scene()
+				if visual_scene != null:
+					if current != null:
+						pivot.remove_child(current)
+						current.free()
+					var instance := visual_scene.instantiate()
+					instance.name = StringName(visual_name)
+					pivot.add_child(instance)
 	if not _definition.supports_appearance:
 		var appearance := get_node_or_null("Appearance")
 		if appearance != null:

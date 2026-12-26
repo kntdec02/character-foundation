@@ -57,7 +57,7 @@ func _build_rosalie_definition() -> CharacterDefinition:
 	definition.schema_version = CharacterDefinition.SCHEMA_VERSION
 	definition.character_id = &"rosalie_blackwood"
 	definition.display_name = "Rosalie Blackwood"
-	definition.visual_scene = load("res://scenes/rosalie_blackwood.tscn") as PackedScene
+	definition.visual_scene_path = "res://scenes/rosalie_blackwood.tscn"
 	definition.supports_appearance = true
 	definition.apply_authored_material_fix = true
 	definition.height_m = 1.72
@@ -133,7 +133,7 @@ func _build_scout_definition() -> CharacterDefinition:
 	definition.schema_version = CharacterDefinition.SCHEMA_VERSION
 	definition.character_id = &"scout_mannequin"
 	definition.display_name = "Scout Mannequin"
-	definition.visual_scene = load("res://scenes/scout_mannequin.tscn") as PackedScene
+	definition.visual_scene_path = "res://scenes/scout_mannequin.tscn"
 	definition.supports_appearance = false
 	definition.apply_authored_material_fix = false
 	definition.height_m = 1.40

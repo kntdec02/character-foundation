@@ -29,7 +29,7 @@ const REQUIRED_BONE_ROLES: Array[StringName] = [
 @export var display_name: String = "Rosalie Blackwood"
 ## Packed visual scene instantiated when this definition is selected. The
 ## controller replaces the scene-provided Visuals node only when it differs.
-@export var visual_scene: PackedScene
+@export_file("*.tscn") var visual_scene_path: String = ""
 ## Rosalie-specific appearance/outfit system availability. Characters without
 ## it disable AppearanceManager rather than partially binding to foreign bones.
 @export var supports_appearance: bool = true
@@ -110,14 +110,34 @@ func get_animation_clip(logical_name: StringName, fallback: StringName = &"") ->
 	return fallback
 
 
+func get_visual_scene_path() -> String:
+	return visual_scene_path.strip_edges()
+
+
+func load_visual_scene() -> PackedScene:
+	var path := get_visual_scene_path()
+	if path == "" or not ResourceLoader.exists(path):
+		return null
+	return load(path) as PackedScene
+
+
 func get_visual_yaw_offset_radians() -> float:
 	return deg_to_rad(visual_yaw_offset_degrees)
 
 
 func sanitized_copy() -> CharacterDefinition:
-	var copy := duplicate(true) as CharacterDefinition
+	# Shallow-copy the resource, then explicitly duplicate only per-instance
+	# mutable data (movement config and joint profiles). The visual scene is
+	# referenced by path string and loaded on demand by the controller.
+	var copy := duplicate(false) as CharacterDefinition
 	if copy == null:
 		copy = CharacterDefinition.new()
+	var copied_profiles: Array[JointProfile] = []
+	for profile in joint_profiles:
+		copied_profiles.append(profile.duplicate(true) as JointProfile if profile != null else null)
+	copy.joint_profiles = copied_profiles
+	copy.skeleton_paths = skeleton_paths.duplicate()
+	copy.visual_scene_path = get_visual_scene_path()
 	copy.schema_version = SCHEMA_VERSION
 	if copy.character_id == &"":
 		copy.character_id = &"unnamed_character"
@@ -221,7 +241,7 @@ func describe() -> Dictionary:
 		"bone_roles": bone_roles.duplicate(true),
 		"joint_profiles": joint_profiles.size(),
 		"animation_clips": animation_clips.duplicate(true),
-		"visual_scene": visual_scene.resource_path if visual_scene != null else "",
+		"visual_scene": get_visual_scene_path(),
 	}
 
 
