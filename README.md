@@ -12,10 +12,11 @@ and controller.
 > `scenes/character_playground.tscn`, adds the validated character foundation
 > described below: run/jump/dash movement with documented animation fallbacks,
 > independent camera, touch controls, rig guardrails/IK, modular appearance,
-> performance tiers and automated tests. Phase 2 mobile playtest corrections
-> are implemented and covered by automated/static checks; a second physical
-> Android playtest is still required to confirm the visual, touch and layout
-> results on a device. Combat and authored run/jump/dash/landing clips are
+> performance tiers and automated tests. The integrated Mode 5 build adds
+> opaque depth-correct materials, content-drag scrolling and Model & Clothing
+> visibility controls. The diagnostic Mode 5 was confirmed on Android; the
+> integrated build still requires physical visual/touch verification.
+> Combat and authored run/jump/dash/landing clips are
 > still not included.
 
 ---
@@ -41,8 +42,8 @@ manual morph layer in `scripts/FaceAnimator.gd`.
   a procedural test arena with labelled movement, slopes, obstacles, camera,
   posing and appearance stations, obstacle wall, ramp/platform, restricted
   zone, look target, improved background/lighting contrast, a touch-first
-  collapsible control drawer with six categories (Movement, Camera,
-  Body & Pose, Customize, Graphics, Diagnostics), a clean Inspection mode
+  collapsible control drawer with seven categories (Movement, Camera,
+  Body & Pose, Customize, Model, Graphics, Diagnostics), a clean Inspection mode
   with independent zoom/orbit and exit controls, and a toggleable debug
   overlay kept out of normal gameplay tabs.
 - **Movement and camera** — camera-relative walk/run/stop, jump, dash, facing,
@@ -74,14 +75,23 @@ manual morph layer in `scripts/FaceAnimator.gd`.
   hair physics across both LODs; final-pose joint guardrails, hinged reach/foot
   IK, reset/set-pose APIs; seven appearance slots, validated body parameters,
   material tints, actual facial morphs, versioned JSON presets/save-load.
-  Runtime-only rendering corrections use a derived `cull_disabled` cloth shader
-  for the 26 authored open cloth surfaces across both LODs (copied shader
-  parameters/render priority and preserved outline `next_pass`) so dark
-  backface interiors no longer appear from inside/back views; the authored GLB,
-  `.tres` material resources and original shaders remain unchanged.
+  Runtime material variants apply the confirmed Mode 5 fix: **37 opaque
+  surfaces write no `ALPHA`**, four eye-shadow/glare surfaces keep transparency,
+  and **31 outline passes** remain. The 26 open cloth surfaces retain
+  double-sided shading. Authored GLB, materials and shaders remain unchanged.
   Accessory swapping is real (`none`, `test_ribbon_crimson`,
   `test_ribbon_azure`); the fused authored body/face/hair/outfits are required
   non-replaceable defaults because no alternate authored art exists.
+- **Model & Clothing** — 21 individual parts, including 13 paired clothing
+  items, under nine groups with mixed-state checkboxes, Show All, Hide All and
+  Restore Defaults. Mesh and shared-surface hiding is reversible and separate
+  from equipment. Save JSON on Customize persists visibility and appearance;
+  the saved look loads automatically on restart. Missing or invalid saves use
+  defaults. Hiding clothing cannot create missing underlying body geometry.
+- **Panel scrolling** — swipe content, labels, buttons or checkboxes; movement
+  beyond the drag threshold scrolls with inertia instead of activating a tap.
+  Sliders and popup controls retain native handling. Focus loss, resize,
+  canceled touches, tab switches and panel closing cancel scroll gestures.
 - **Performance tiers** — runtime-only LOW/MEDIUM/HIGH render scale, shadows,
   far clip, accessory visibility and secondary/foot IK toggles, with telemetry.
   LOD handoffs use equal ranges with zero margins and no overlap: LOW high/low
@@ -89,7 +99,7 @@ manual morph layer in `scripts/FaceAnimator.gd`.
   `4.5–5.0 m` co-located high/low overlap.
 - **Documentation and tests** — see `docs/character-audit.md` and
   `docs/character-plan.md`; the automated suite is
-  `tests/test_character_foundation.gd` (1,405 checks) plus player/playground
+   `tests/test_character_foundation.gd` (1,633 checks) plus player/playground
   smoke tests. Assets and provenance are documented there; Configura was
   assessed remotely and not vendored. The primitive test ribbons are original
   MIT-licensed project assets.
@@ -99,7 +109,8 @@ manual morph layer in `scripts/FaceAnimator.gd`.
   `tests/test_character_foundation.gd`, `tests/smoke_player.gd`,
   `tests/smoke_playground.gd` and the legacy `scenes/demo.tscn` smoke run,
   checks logs for runtime errors and completion sentinels (including the exact
-  1,405-check count), builds a signed debug
+   1,633-check count and 12/12 sections), verifies restart persistence in three
+   separate processes, builds a signed debug
   APK, validates its signature/manifest/ARM64 payload, and uploads the
   `test-reports` and `rosalie-character-foundation-android-debug` artifacts.
   Manual runs are available through `workflow_dispatch`. Persistent debug
@@ -109,6 +120,9 @@ manual morph layer in `scripts/FaceAnimator.gd`.
   debug keystore. No keystore or password is committed.
 
 ### Android build
+
+Latest integrated delivery: see [Mode 5 delivery and device checklist](docs/mode5-mobile-delivery.md).
+The Phase 2 links below are historical builds.
 
 - **Entry point:** `scenes/character_playground.tscn`; legacy `scenes/demo.tscn`
   is preserved and remains runnable.
@@ -178,16 +192,18 @@ manual morph layer in `scripts/FaceAnimator.gd`.
 - A first physical Android playtest confirmed the APK launches and renders
   the playground, and exposed movement/camera direction mapping, cloth
   backface rendering, touch reliability/state cancellation and mobile UI
-  density defects. Phase 2 corrections are implemented and verified by
-  headless automated tests and static CI export checks, but **no second
-  physical device playtest has confirmed them yet**. Visual cloth rendering
+  density defects. Subsequent physical diagnostic testing confirmed Mode 5
+  (opaque no-ALPHA plus outlines). The integrated Mode 5 build is covered by
+  automated checks, but **its physical acceptance test remains pending**. Visual cloth rendering
   under Mobile/Vulkan, touch feel/deadzone tuning, live IK appearance,
   launcher/themed-icon behavior, real FPS/draw calls/memory/thermal behavior
-  and multi-resolution device layout still require the Phase 2 physical retest
-  checklist below; CI `aapt2` also reports the prebuilt template's missing
+  and multi-resolution device layout still require the
+  [integrated device checklist](docs/mode5-mobile-delivery.md#physical-android-acceptance);
+  CI `aapt2` also reports the prebuilt template's missing
   `themed_icon` resource as a non-fatal warning.
-- Authored body, face, hair and outfit pieces are fused; only accessories
-  truly swap. Body parameters are bounded shared-skeleton scaling, not body
+- Authored slots have no alternative replacement art; only accessories
+  truly swap. Body/face components share meshes; clothing and hair can be
+  hidden independently. Body parameters are bounded shared-skeleton scaling, not body
   morphs. Facial morphs exist on the high-poly LOD only.
 - MoveTo is bounded straight-line movement, not navmesh pathfinding.
 
@@ -202,7 +218,7 @@ right walks screen-right), drag empty space to orbit, pinch to zoom, and use
 the right-side Jump, Dash and Run buttons. `Close` collapses the whole control
 drawer; `Open Controls` reopens it from the top bar. `Inspect` enters the clean
 studio stage with its own zoom/exit bar, and `Reset Character` restores the
-default gameplay state without confirmation prompts. The six playground
+default gameplay state without confirmation prompts. The seven playground
 categories expose the scripted APIs with friendly labels; raw diagnostics stay
 under Diagnostics.
 

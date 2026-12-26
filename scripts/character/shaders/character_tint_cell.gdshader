@@ -1,6 +1,9 @@
 // Derived from assets/Rosalie_Blackwood/shaders/cell_shader.gdshader (MIT project asset).
-// Only change: texture albedo is multiplied by albedo_color so appearance tints
-// can use override materials without touching the original shader/material.
+// Rendering fix (Mode 5): texture albedo is multiplied by albedo_color for safe
+// runtime appearance tints. No ALPHA output is written, so opaque surfaces keep
+// ordinary opaque depth writes/ordering; genuinely transparent eye materials use
+// character_transparent_cell.gdshader instead. Original cell shading, gamma,
+// rim emission, shadow mapping and outline next-pass are preserved.
 shader_type spatial;
 render_mode blend_mix, depth_draw_opaque, depth_test_default, cull_back, diffuse_burley, shadows_disabled, depth_prepass_alpha;
 
@@ -45,14 +48,12 @@ void vertex() {
 
 void fragment() {
     vec3 base_color;
-    float final_alpha = alpha;
     
     if (use_texture) {
         vec4 tex_color = texture(albedo_texture, UV);
         // Character-foundation addition: original material uses albedo_color = white,
         // so multiplying here preserves the authored look while enabling safe tinting.
         base_color = tex_color.rgb * albedo_color;
-        final_alpha *= tex_color.a;
     } else {
         base_color = albedo_color;
     }
@@ -76,7 +77,6 @@ void fragment() {
 	}
     
     ALBEDO = final_albedo;
-    ALPHA = final_alpha;
 }
 
 void light() {

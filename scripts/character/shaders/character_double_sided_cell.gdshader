@@ -1,8 +1,9 @@
 // Runtime derived copy of assets/Rosalie_Blackwood/shaders/cell_shader.gdshader
-// (MIT project asset). Only render_mode culling changes: cull_disabled, so
-// authored open clothing shells that the GLB declares doubleSided remain
-// visible from both sides and no longer expose the cull_front outline pass as
-// a dark inner lining. The original upstream shader/material is untouched.
+// (MIT project asset). Rendering fix (Mode 5): no ALPHA output is written, so
+// cloth keeps ordinary opaque depth writes/ordering. Only culling changes to
+// cull_disabled, so authored open clothing shells that the GLB declares
+// doubleSided remain visible from both sides without exposing a dark inner
+// lining. Texture, tint, cel shading and original outline next-pass preserved.
 shader_type spatial;
 render_mode blend_mix, depth_draw_opaque, depth_test_default, cull_disabled, diffuse_burley, shadows_disabled, depth_prepass_alpha;
 
@@ -47,12 +48,10 @@ void vertex() {
 
 void fragment() {
     vec3 base_color;
-    float final_alpha = alpha;
     
     if (use_texture) {
         vec4 tex_color = texture(albedo_texture, UV);
         base_color = tex_color.rgb;
-        final_alpha *= tex_color.a;
     } else {
         base_color = albedo_color;
     }
@@ -76,7 +75,6 @@ void fragment() {
 	}
     
     ALBEDO = final_albedo;
-    ALPHA = final_alpha;
 }
 
 void light() {

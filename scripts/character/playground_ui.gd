@@ -8,16 +8,27 @@ extends CanvasLayer
 ## isolated from taps on panels/buttons.
 ##
 ## Layout: slim top bar (inspection toggle, reset, hide UI) + a closable
-## right-hand drawer with six collapsible categories (Movement, Camera,
-## Body & Pose, Customize, Graphics, Diagnostics). Technical state/raw output
-## lives only in Diagnostics. Safe-area insets are applied to all HUD rects.
+## right-hand drawer with seven collapsible categories (Movement, Camera,
+## Body & Pose, Customize, Model, Graphics, Diagnostics). Technical state/raw
+## output lives only in Diagnostics. Safe-area insets are applied to all HUD
+## rects.
+##
+## Scrollable content uses custom pointer arbitration in _input(): a touch or
+## drag anywhere in the panel content scrolls with natural inertia, while
+## sliders/scrollbars/option menus/color pickers keep exclusive ownership of
+## touches starting on them. Taps on buttons/checkboxes are replayed only when
+## the pointer stayed inside the drag threshold, so a swipe never toggles a
+## control and a slider drag never scrolls the panel. All panel touches are
+## consumed before CharacterTouchControls, so they cannot move the character
+## or rotate the camera.
 
-const TAB_IDS: Array[StringName] = [&"movement", &"camera", &"body_pose", &"customize", &"graphics", &"diagnostics"]
+const TAB_IDS: Array[StringName] = [&"movement", &"camera", &"body_pose", &"customize", &"model", &"graphics", &"diagnostics"]
 const TAB_LABELS := {
 	&"movement": "Movement",
 	&"camera": "Camera",
 	&"body_pose": "Body & Pose",
 	&"customize": "Customize",
+	&"model": "Model",
 	&"graphics": "Graphics",
 	&"diagnostics": "Diagnostics",
 }
@@ -48,6 +59,12 @@ const CONTROL_BG := Color(0.15, 0.17, 0.24, 0.97)
 const CONTROL_BORDER := Color(0.36, 0.39, 0.52, 0.95)
 const SAFE_MARGIN := 10.0
 const TOP_BAR_HEIGHT := 68.0
+const PANEL_DRAG_THRESHOLD: float = 12.0
+const PANEL_TAP_MAX_DURATION_MS: int = 900
+const PANEL_FLING_MIN_SPEED: float = 140.0
+const PANEL_FLING_MAX_SPEED: float = 4500.0
+const PANEL_FLING_FRICTION: float = 4.5
+const PANEL_EMULATED_MOUSE_GUARD_MS: int = 160
 
 var _playground: CharacterPlayground
 var _player: CharacterController
@@ -72,6 +89,7 @@ var _inspection_bar: PanelContainer
 var _inspection_zoom_label: Label
 var _panel: PanelContainer
 var _collapse_button: Button
+var _tab_flow: GridContainer
 var _show_button: Button
 var _result_label: Label
 var _scroll: ScrollContainer
@@ -88,6 +106,17 @@ var _refresh_timer: float = 0.0
 var _updating_ui: bool = false
 var _config_draft: CharacterMovementConfig
 var _last_banner_result: CharacterCommandResult
+
+# Panel touch scrolling / gesture ownership
+var _panel_touches: Dictionary = {}  # pointer index -> gesture dictionary
+var _panel_scroll_touch_index: int = -1
+var _panel_scroll_dragging: bool = false
+var _panel_scroll_velocity: float = 0.0
+var _suppress_emulated_mouse_until_msec: int = 0
+var _suppress_emulated_mouse_origin: Vector2 = Vector2.ZERO
+var _last_layout_size: Vector2 = Vector2.ZERO
+var _compact_top_bar: bool = false
+var _compact_top_bar_applied: bool = false
 
 # Movement
 var _movement_status: Label
@@ -122,6 +151,11 @@ var _morph_slider: HSlider
 var _morph_value_label: Label
 var _morph_selected_index: int = 0
 
+# Model & Clothing visibility
+var _visibility_summary: Label
+var _visibility_checks: Dictionary = {}
+var _visibility_icons: Dictionary = {}
+
 # Graphics
 var _perf_desc: Label
 var _graphics_summary: Label
@@ -134,6 +168,7 @@ var _pose_status: Label
 var _appearance_status: Label
 var _perf_stats: Label
 var _render_status: Label
+var _visibility_status: Label
 var _debug_status: Label
 var _debug_rejected: Label
 var _debug_overlay_check: CheckButton
@@ -158,11 +193,21 @@ func _ready() -> void:
 		_playground.inspection_mode_changed.connect(_on_inspection_mode_changed)
 	if _touch != null:
 		_touch.set_ui_blocker(Callable(self, "is_screen_point_blocked"))
+	set_process_input(true)
 	set_process(true)
+
+
+func _notification(what: int) -> void:
+	if what in [NOTIFICATION_WM_WINDOW_FOCUS_OUT, NOTIFICATION_APPLICATION_FOCUS_OUT, NOTIFICATION_APPLICATION_PAUSED]:
+		cancel_panel_gestures()
 
 
 func is_screen_point_blocked(screen_point: Vector2) -> bool:
 	## UI exclusion region queried by CharacterTouchControls for new touches.
+	## An open embedded popup (OptionButton/ColorPicker) blocks the whole screen:
+	## popup sliders/list items must never leak into gameplay gestures.
+	if _ui_visible and _has_open_popup():
+		return true
 	if _ui_visible:
 		if _top_bar != null and _top_bar.is_visible_in_tree() and _top_bar.get_global_rect().has_point(screen_point):
 			return true
@@ -303,7 +348,7 @@ func _make_check(parent: Control, text: String, node_name: String, callback: Cal
 	check.name = StringName(node_name)
 	check.button_pressed = pressed
 	check.custom_minimum_size = Vector2(0, 48)
-	check.add_theme_font_size_override("font_size", 16)
+	check.add_theme_font_size_override("font_size", 14)
 	if callback.is_valid():
 		check.toggled.connect(callback)
 	parent.add_child(check)
@@ -479,25 +524,16 @@ func _build_theme_and_root() -> void:
 	_panel.mouse_filter = Control.MOUSE_FILTER_STOP
 	_root.add_child(_panel)
 	var panel_box := VBoxContainer.new()
-	panel_box.add_theme_constant_override("separation", 8)
+	panel_box.add_theme_constant_override("separation", 6)
 	_panel.add_child(panel_box)
-	var panel_title_row := HBoxContainer.new()
-	panel_title_row.add_theme_constant_override("separation", 8)
-	panel_box.add_child(panel_title_row)
-	var panel_title := _label("Controls", "", 18, ACCENT)
-	panel_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	panel_title.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	panel_title.autowrap_mode = TextServer.AUTOWRAP_OFF
-	panel_title_row.add_child(panel_title)
-	_collapse_button = _make_button(panel_title_row, "Close", "ButtonCollapsePanel", Callable(self, "_on_collapse_panel_pressed"), false, Vector2(78, 48))
-	var tab_flow := GridContainer.new()
-	tab_flow.name = &"TabButtons"
-	tab_flow.columns = 3
-	tab_flow.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	tab_flow.add_theme_constant_override("h_separation", 6)
-	tab_flow.add_theme_constant_override("v_separation", 6)
-	tab_flow.mouse_filter = Control.MOUSE_FILTER_STOP
-	panel_box.add_child(tab_flow)
+	_tab_flow = GridContainer.new()
+	_tab_flow.name = &"TabButtons"
+	_tab_flow.columns = 4
+	_tab_flow.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_tab_flow.add_theme_constant_override("h_separation", 4)
+	_tab_flow.add_theme_constant_override("v_separation", 4)
+	_tab_flow.mouse_filter = Control.MOUSE_FILTER_STOP
+	panel_box.add_child(_tab_flow)
 	_tab_group = ButtonGroup.new()
 	for tab in TAB_IDS:
 		var button := Button.new()
@@ -505,15 +541,35 @@ func _build_theme_and_root() -> void:
 		button.text = String(TAB_LABELS[tab])
 		button.toggle_mode = true
 		button.button_group = _tab_group
-		button.custom_minimum_size = Vector2(88, 48)
+		button.custom_minimum_size = Vector2(64, 48)
 		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		button.add_theme_font_size_override("font_size", 15)
+		button.clip_text = true
+		# 12px + tight horizontal padding keeps "Body & Pose" untruncated in a
+		# 360px drawer (4 columns) while retaining 48px vertical touch targets.
+		button.add_theme_font_size_override("font_size", 12)
+		button.add_theme_stylebox_override("normal", _stylebox(CONTROL_BG, CONTROL_BORDER, 9, 2, 4))
+		button.add_theme_stylebox_override("hover", _stylebox(Color(0.23, 0.25, 0.36, 0.99), ACCENT, 9, 2, 4))
+		button.add_theme_stylebox_override("pressed", _stylebox(Color(0.46, 0.22, 0.33, 0.99), ACCENT, 9, 2, 4))
+		button.add_theme_stylebox_override("focus", _stylebox(Color(0, 0, 0, 0), ACCENT, 9, 2, 4, 2))
 		button.pressed.connect(_show_tab.bind(tab))
-		tab_flow.add_child(button)
+		_tab_flow.add_child(button)
 		_tab_buttons[tab] = button
-	_result_label = _label("Last: no commands yet.", "ResultBanner", 14, MINT)
-	_result_label.custom_minimum_size = Vector2(0, 32)
+	_collapse_button = Button.new()
+	_collapse_button.name = &"ButtonCollapsePanel"
+	_collapse_button.text = "Close"
+	_collapse_button.custom_minimum_size = Vector2(64, 48)
+	_collapse_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_collapse_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_collapse_button.clip_text = true
+	_collapse_button.add_theme_font_size_override("font_size", 12)
+	_collapse_button.add_theme_stylebox_override("normal", _stylebox(CONTROL_BG, CONTROL_BORDER, 9, 2, 4))
+	_collapse_button.add_theme_stylebox_override("hover", _stylebox(Color(0.23, 0.25, 0.36, 0.99), ACCENT, 9, 2, 4))
+	_collapse_button.add_theme_stylebox_override("pressed", _stylebox(Color(0.46, 0.22, 0.33, 0.99), ACCENT, 9, 2, 4))
+	_collapse_button.pressed.connect(_on_collapse_panel_pressed)
+	_tab_flow.add_child(_collapse_button)
+	_result_label = _label("Last: no commands yet.", "ResultBanner", 13, MINT)
+	_result_label.custom_minimum_size = Vector2(0, 30)
 	panel_box.add_child(_result_label)
 	_scroll = ScrollContainer.new()
 	_scroll.name = &"PanelScroll"
@@ -523,7 +579,7 @@ func _build_theme_and_root() -> void:
 	_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 	_scroll.follow_focus = false
 	_scroll.mouse_filter = Control.MOUSE_FILTER_STOP
-	_scroll.custom_minimum_size = Vector2(0, 160)
+	_scroll.custom_minimum_size = Vector2(0, 48)
 	panel_box.add_child(_scroll)
 	_scroll_content = VBoxContainer.new()
 	_scroll_content.name = &"PanelContent"
@@ -544,6 +600,7 @@ func _build_theme_and_root() -> void:
 	_build_camera_tab()
 	_build_body_pose_tab()
 	_build_customize_tab()
+	_build_visibility_tab()
 	_build_graphics_tab()
 	_build_diagnostics_tab()
 	_show_tab(&"movement")
@@ -561,7 +618,7 @@ func _deferred_initial_layout() -> void:
 
 static func compute_layout(screen_size: Vector2, safe: Rect2, touch_layout: Dictionary) -> Dictionary:
 	var margin := SAFE_MARGIN
-	var available_width := maxf(320.0, safe.size.x - margin * 2.0)
+	var available_width := maxf(280.0, safe.size.x - margin * 2.0)
 	var top_left := Vector2(safe.position.x + margin, safe.position.y + 8.0)
 	var top_rect := Rect2(top_left, Vector2(available_width, TOP_BAR_HEIGHT))
 	var panel_top := top_rect.end.y + 8.0
@@ -570,8 +627,13 @@ static func compute_layout(screen_size: Vector2, safe: Rect2, touch_layout: Dict
 	var bottom_limit := jump_center.y - button_radius - 18.0
 	var panel_height := maxf(100.0, minf(bottom_limit - panel_top, 560.0))
 	panel_height = minf(panel_height, maxf(100.0, safe.end.y - 8.0 - panel_top))
-	var panel_width := minf(clampf(screen_size.x * 0.36, 320.0, 420.0), maxf(280.0, available_width * 0.56))
+	var panel_width := minf(clampf(screen_size.x * 0.40, 360.0, 440.0), maxf(280.0, available_width * 0.56))
+	# On narrow/split-screen viewports the 56% preview cap would shrink the drawer
+	# below its control minimum. Reserve the tab content's measured chrome-free
+	# width (about 284px) when it fits; otherwise use all available width.
+	panel_width = maxf(panel_width, minf(312.0, available_width))
 	panel_width = minf(panel_width, available_width)
+	var tab_columns := 4 if panel_width >= 352.0 else 3
 	var panel_left := safe.end.x - margin - panel_width
 	var panel_rect := Rect2(Vector2(panel_left, panel_top), Vector2(panel_width, panel_height))
 	var show_rect := Rect2(Vector2(safe.end.x - margin - 116.0, safe.position.y + 8.0), Vector2(116.0, 48.0))
@@ -582,11 +644,13 @@ static func compute_layout(screen_size: Vector2, safe: Rect2, touch_layout: Dict
 		"panel": panel_rect,
 		"show_button": show_rect,
 		"inspection_bar": inspect_rect,
+		"tab_columns": tab_columns,
 		"top_title_visible": screen_size.x >= 940.0,
 	}
 
 
 func _layout_ui() -> void:
+	cancel_panel_gestures()
 	if _root == null or not is_inside_tree():
 		return
 	var screen := get_viewport().get_visible_rect().size
@@ -601,7 +665,37 @@ func _layout_ui() -> void:
 	_set_rect(_panel, layout.get("panel", Rect2()) as Rect2)
 	_set_rect(_show_button, layout.get("show_button", Rect2()) as Rect2)
 	_set_rect(_inspection_bar, layout.get("inspection_bar", Rect2()) as Rect2)
+	if _tab_flow != null:
+		_tab_flow.columns = int(layout.get("tab_columns", 4))
+	_set_compact_top_bar(screen.x < 400.0)
 	_sync_inspection_ui()
+
+
+func _set_compact_top_bar(compact: bool) -> void:
+	if _compact_top_bar_applied and _compact_top_bar == compact:
+		return
+	_compact_top_bar = compact
+	_compact_top_bar_applied = true
+	var buttons: Array[Button] = [_expand_panel_button, _inspect_button, _safe_reset_button, _hide_ui_button]
+	for button in buttons:
+		if button == null:
+			continue
+		if compact:
+			button.add_theme_font_size_override("font_size", 12)
+		else:
+			button.remove_theme_font_size_override("font_size")
+	if _top_box != null:
+		_top_box.add_theme_constant_override("separation", 4 if compact else 8)
+	if _expand_panel_button != null:
+		_expand_panel_button.text = "Menu" if compact else "Open Controls"
+		_expand_panel_button.tooltip_text = "Open controls panel." if compact else ""
+		_expand_panel_button.custom_minimum_size = Vector2(64 if compact else 128, 48)
+	if _safe_reset_button != null:
+		_safe_reset_button.text = "Reset" if compact else "Reset Character"
+		_safe_reset_button.tooltip_text = "Reset character position, pose and movement to a safe state." if compact else ""
+		_safe_reset_button.custom_minimum_size = Vector2(70 if compact else 140, 48)
+	if _hide_ui_button != null:
+		_hide_ui_button.custom_minimum_size = Vector2(64 if compact else 84, 48)
 
 
 func _show_tab(tab: StringName) -> void:
@@ -614,6 +708,7 @@ func _show_tab(tab: StringName) -> void:
 	var button := _tab_buttons.get(tab) as Button
 	if button != null and not button.button_pressed:
 		button.set_pressed_no_signal(true)
+	cancel_panel_gestures()
 	if changed and _touch != null:
 		_touch.cancel_active_touches()
 	_scroll.scroll_vertical = 0
@@ -621,8 +716,10 @@ func _show_tab(tab: StringName) -> void:
 
 
 func _set_ui_visible(visible_value: bool) -> void:
-	if not visible_value and _touch != null:
-		_touch.cancel_active_touches()
+	if not visible_value:
+		cancel_panel_gestures()
+		if _touch != null:
+			_touch.cancel_active_touches()
 	_ui_visible = visible_value
 	_top_bar.visible = visible_value
 	_panel.visible = visible_value and not _panel_collapsed
@@ -654,6 +751,7 @@ func _set_panel_collapsed(collapsed: bool) -> void:
 	if _panel_collapsed == collapsed and _panel != null and _panel.visible == (_ui_visible and not _panel_collapsed):
 		return
 	_panel_collapsed = collapsed
+	cancel_panel_gestures()
 	if _touch != null:
 		_touch.cancel_active_touches()
 	if _panel != null:
@@ -715,8 +813,14 @@ func _on_inspection_mode_changed(enabled: bool) -> void:
 func _sync_inspection_ui() -> void:
 	var inspecting := _is_inspection_active()
 	if _inspect_button != null:
-		_inspect_button.text = "Exit Inspect" if inspecting else "Inspect"
-		_inspect_button.custom_minimum_size = Vector2(112 if inspecting else 102, 48)
+		if _compact_top_bar:
+			_inspect_button.text = "Exit" if inspecting else "Inspect"
+			_inspect_button.tooltip_text = "Leave inspection mode." if inspecting else "Inspect the character in clean studio lighting."
+			_inspect_button.custom_minimum_size = Vector2(64, 48)
+		else:
+			_inspect_button.text = "Exit Inspect" if inspecting else "Inspect"
+			_inspect_button.tooltip_text = ""
+			_inspect_button.custom_minimum_size = Vector2(112 if inspecting else 102, 48)
 	if _inspection_bar != null:
 		_inspection_bar.visible = _ui_visible and inspecting
 	if _inspection_zoom_label != null and _camera != null:
@@ -954,6 +1058,7 @@ func _build_body_pose_tab() -> void:
 	_joint_option.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_joint_option.custom_minimum_size = Vector2(0, 48)
 	_joint_option.clip_text = true
+	_joint_option.fit_to_longest_item = false
 	joint_row.add_child(_joint_option)
 	_joint_bone_names.clear()
 	if _rig != null:
@@ -1205,11 +1310,20 @@ func _friendly_slot_name(slot: StringName) -> String:
 
 
 func _friendly_asset_name(slot: StringName, asset_id: StringName) -> String:
+	# Short, non-technical names keep the option lists readable and prevent a
+	# single authored slot from widening the entire drawer on narrow phones.
 	if slot == &"accessory":
 		match String(asset_id):
 			"none": return "None (empty slot)"
 			"test_ribbon_crimson": return "Crimson Ribbon"
 			"test_ribbon_azure": return "Azure Ribbon"
+	match slot:
+		&"body": return "Rosalie body (fixed)"
+		&"face": return "Rosalie face (fixed)"
+		&"hair": return "Rosalie hair (fixed)"
+		&"upper_clothing": return "Authored upper outfit"
+		&"lower_clothing": return "Authored lower outfit"
+		&"footwear": return "Rosalie boots (fixed)"
 	var asset := _appearance.get_asset(slot, asset_id) if _appearance != null else null
 	if asset != null and asset.display_name != "":
 		return asset.display_name
@@ -1253,6 +1367,7 @@ func _build_customize_tab() -> void:
 		option.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		option.custom_minimum_size = Vector2(0, 48)
 		option.clip_text = true
+		option.fit_to_longest_item = false
 		var ids: Array[StringName] = _appearance.get_asset_ids(slot)
 		_slot_asset_ids[slot] = ids
 		for i in ids.size():
@@ -1312,6 +1427,7 @@ func _build_customize_tab() -> void:
 	_morph_option.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_morph_option.custom_minimum_size = Vector2(0, 48)
 	_morph_option.clip_text = true
+	_morph_option.fit_to_longest_item = false
 	_morph_names.clear()
 	if _rig != null and _rig.get_face_animator() != null:
 		for shape in _rig.get_face_animator().get_morph_shapes():
@@ -1518,6 +1634,199 @@ func _refresh_appearance_tab() -> void:
 
 
 # ---------------------------------------------------------------------------
+# Model & Clothing visibility tab
+# ---------------------------------------------------------------------------
+
+func _ensure_visibility_icons() -> void:
+	if not _visibility_icons.is_empty():
+		return
+	_visibility_icons["checked"] = _make_visibility_icon("checked")
+	_visibility_icons["unchecked"] = _make_visibility_icon("unchecked")
+	_visibility_icons["mixed"] = _make_visibility_icon("mixed")
+
+
+func _make_visibility_icon(kind: String) -> ImageTexture:
+	var size := 28
+	var image := Image.create(size, size, false, Image.FORMAT_RGBA8)
+	image.fill(Color(0, 0, 0, 0))
+	var border := Color(0.84, 0.86, 0.95, 1.0)
+	var fill := Color(0.11, 0.13, 0.19, 1.0)
+	if kind == "checked":
+		fill = Color(0.50, 0.25, 0.37, 1.0)
+	elif kind == "mixed":
+		fill = Color(0.27, 0.30, 0.40, 1.0)
+	for y in range(3, size - 3):
+		for x in range(3, size - 3):
+			var is_border := x == 3 or x == size - 4 or y == 3 or y == size - 4
+			image.set_pixel(x, y, border if is_border else fill)
+	if kind == "checked":
+		_draw_icon_line(image, Vector2i(7, 14), Vector2i(12, 19), Color(1.0, 0.90, 0.95, 1.0))
+		_draw_icon_line(image, Vector2i(12, 19), Vector2i(21, 8), Color(1.0, 0.90, 0.95, 1.0))
+	elif kind == "mixed":
+		_draw_icon_line(image, Vector2i(7, 14), Vector2i(20, 14), Color(0.75, 1.0, 0.92, 1.0))
+	return ImageTexture.create_from_image(image)
+
+
+func _draw_icon_line(image: Image, from: Vector2i, to: Vector2i, color: Color) -> void:
+	var steps := maxi(absi(to.x - from.x), absi(to.y - from.y))
+	for i in range(steps + 1):
+		var t := float(i) / float(maxi(1, steps))
+		var x := int(round(lerpf(float(from.x), float(to.x), t)))
+		var y := int(round(lerpf(float(from.y), float(to.y), t)))
+		for oy in range(-1, 2):
+			for ox in range(-1, 2):
+				var px := clampi(x + ox, 0, image.get_width() - 1)
+				var py := clampi(y + oy, 0, image.get_height() - 1)
+				image.set_pixel(px, py, color)
+
+
+func _build_visibility_tab() -> void:
+	var holder := _new_tab_holder(&"model")
+	_visibility_summary = _label("", "VisibilitySummary", 15, TEXT_COLOR)
+	holder.add_child(_visibility_summary)
+	if _appearance == null:
+		_note(holder, "Model and clothing visibility controls are unavailable in this scene.")
+		return
+	_ensure_visibility_icons()
+	var actions := _collapsible_section(holder, "Visibility actions", "visibility_actions", true)
+	var flow := HFlowContainer.new()
+	flow.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	flow.add_theme_constant_override("h_separation", 6)
+	flow.add_theme_constant_override("v_separation", 6)
+	actions.add_child(flow)
+	_make_button(flow, "Show All", "ButtonVisibilityShowAll", Callable(self, "_on_visibility_show_all"), false, Vector2(90, 48))
+	_make_button(flow, "Hide All", "ButtonVisibilityHideAll", Callable(self, "_on_visibility_hide_all"), false, Vector2(84, 48))
+	_make_button(flow, "Restore Defaults", "ButtonVisibilityRestoreDefaults", Callable(self, "_on_visibility_restore_defaults"), false, Vector2(148, 48))
+	_note(actions, "Visibility is temporary and reversible. It never changes which outfit or accessory is equipped, and saved looks include these show/hide choices.")
+	var tree := _collapsible_section(holder, "Character & clothing parts", "visibility_tree", true)
+	var manager := _appearance.get_visibility_manager()
+	if manager == null:
+		_note(holder, "Visibility model is unavailable.")
+		return
+	for item_id in manager.get_ordered_ids():
+		var def := manager.get_item_definition(item_id)
+		var depth := manager.get_depth(item_id)
+		var row := HBoxContainer.new()
+		row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_theme_constant_override("separation", 0)
+		tree.add_child(row)
+		var indent := Control.new()
+		indent.custom_minimum_size = Vector2(float(depth) * 14.0, 1.0)
+		indent.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		row.add_child(indent)
+		var check := CheckBox.new()
+		check.name = StringName("Visibility_%s" % String(item_id))
+		check.text = String(def.get("label", String(item_id)))
+		check.custom_minimum_size = Vector2(0, 48)
+		check.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		check.clip_text = false
+		check.tooltip_text = String(def.get("description", ""))
+		check.add_theme_font_size_override("font_size", 14 if manager.is_leaf(item_id) else 15)
+		if manager.is_group(item_id):
+			check.add_theme_color_override("font_color", ACCENT)
+			check.add_theme_color_override("font_pressed_color", ACCENT)
+		check.add_theme_icon_override("checked", _visibility_icons["checked"] as Texture2D)
+		check.add_theme_icon_override("unchecked", _visibility_icons["unchecked"] as Texture2D)
+		check.add_theme_icon_override("checked_disabled", _visibility_icons["checked"] as Texture2D)
+		check.add_theme_icon_override("unchecked_disabled", _visibility_icons["unchecked"] as Texture2D)
+		check.toggled.connect(_on_visibility_toggled.bind(item_id))
+		row.add_child(check)
+		_visibility_checks[item_id] = check
+	var notes := _collapsible_section(holder, "How hiding works", "visibility_notes", false)
+	_note(notes, "Body skin, face, nose detail, eye shadow, iris and eye highlights share the authored Body_Highpoly and Body_Lowpoly meshes. They are concealed safely at surface level (discarded fragments) without deleting nodes, changing materials/resources, breaking morphs or skinning, or inventing replacement body geometry. Hiding skin therefore leaves no fabricated body under clothing; showing it restores the authored surface exactly.")
+	_note(notes, "Hair, each clothing piece and equipped ribbon accessories are separate meshes; each clothing toggle hides its paired high- and low-detail meshes together. Item names are descriptive labels derived from the authored mesh regions and weights because the source meshes are only named Cloth_Highpoly_### / Cloth_Lowpoly_###. The equipped ribbon visibility is combined with the Graphics tab's global Show Accessories switch.")
+
+
+func _on_visibility_toggled(pressed: bool, item_id: StringName) -> void:
+	if _updating_ui or _appearance == null:
+		return
+	var manager := _appearance.get_visibility_manager()
+	if manager == null:
+		return
+	var target := pressed
+	if manager.is_group(item_id):
+		# Mixed state is displayed as pressed; a tap on mixed reveals the whole group.
+		if _appearance.get_visibility_group_state(item_id) == "mixed":
+			target = true
+	_show_result(_appearance.SetItemVisible(item_id, target))
+	_refresh_visibility_tab()
+
+
+func _on_visibility_show_all() -> void:
+	if _appearance == null:
+		return
+	_show_result(_appearance.SetAllVisible(true))
+	_refresh_visibility_tab()
+
+
+func _on_visibility_hide_all() -> void:
+	if _appearance == null:
+		return
+	_show_result(_appearance.SetAllVisible(false))
+	_refresh_visibility_tab()
+
+
+func _on_visibility_restore_defaults() -> void:
+	if _appearance == null:
+		return
+	_show_result(_appearance.RestoreVisibilityDefaults())
+	_refresh_visibility_tab()
+
+
+func _refresh_visibility_tab() -> void:
+	if _appearance == null or _visibility_summary == null:
+		return
+	var manager := _appearance.get_visibility_manager()
+	if manager == null:
+		return
+	var summary := _appearance.get_visibility_summary()
+	var accessory_id := _appearance.get_equipped(&"accessory")
+	_visibility_summary.text = "Model & Clothing\n%d of %d parts shown • %d hidden • %d clothing pieces\nMixed groups: %d • Accessory equipped: %s" % [
+		int(summary.get("visible_leaves", 0)), int(summary.get("leaves", 0)),
+		int(summary.get("hidden_leaves", 0)), int(summary.get("clothing_items", 0)),
+		int(summary.get("mixed_groups", 0)),
+		_friendly_asset_name(&"accessory", accessory_id),
+	]
+	_updating_ui = true
+	for raw_id in _visibility_checks:
+		var item_id := StringName(String(raw_id))
+		var check := _visibility_checks[raw_id] as CheckBox
+		if check == null:
+			continue
+		if manager.is_group(item_id):
+			var group_state := _appearance.get_visibility_group_state(item_id)
+			check.set_pressed_no_signal(group_state != "off")
+			check.add_theme_icon_override("checked", (_visibility_icons["mixed"] if group_state == "mixed" else _visibility_icons["checked"]) as Texture2D)
+			check.tooltip_text = "%s\n%s" % [manager.get_description(item_id), "State: %s" % group_state.capitalize()]
+		else:
+			check.set_pressed_no_signal(_appearance.is_item_visible(item_id))
+			check.add_theme_icon_override("checked", _visibility_icons["checked"] as Texture2D)
+			if item_id == &"accessory_ribbon":
+				if accessory_id == &"none":
+					check.tooltip_text = "%s\nNo ribbon is currently equipped; equipping one will obey this visibility choice." % manager.get_description(item_id)
+				else:
+					check.tooltip_text = manager.get_description(item_id)
+	_updating_ui = false
+
+
+func is_visibility_group_mixed(item_id: StringName) -> bool:
+	if _appearance == null or _appearance.get_visibility_manager() == null:
+		return false
+	if not _appearance.get_visibility_manager().is_group(item_id):
+		return false
+	return _appearance.get_visibility_group_state(item_id) == "mixed"
+
+
+func is_visibility_control_mixed(item_id: StringName) -> bool:
+	## True when the visible tri-state checkbox currently shows the mixed icon.
+	var check := _visibility_checks.get(item_id) as CheckBox
+	if check == null:
+		return false
+	var mixed_icon := _visibility_icons.get("mixed") as Texture2D
+	return mixed_icon != null and check.get_theme_icon(&"checked") == mixed_icon
+
+
+# ---------------------------------------------------------------------------
 # Graphics tab
 # ---------------------------------------------------------------------------
 
@@ -1636,11 +1945,12 @@ func _refresh_performance_tab() -> void:
 func _build_diagnostics_tab() -> void:
 	var holder := _new_tab_holder(&"diagnostics")
 	var tools := _collapsible_section(holder, "Inspection tools", "diagnostics_tools", true)
-	_debug_overlay_check = _make_check(tools, "Show Skeleton & Collision Overlay (F3)", "DebugOverlayCheck", Callable(self, "_on_debug_overlay_toggled"), false)
+	_debug_overlay_check = _make_check(tools, "Skeleton & collision overlay", "DebugOverlayCheck", Callable(self, "_on_debug_overlay_toggled"), false)
+	_debug_overlay_check.tooltip_text = "Show bone and collision shapes for inspection (keyboard shortcut F3)."
 	var tool_row := _row(tools)
 	_make_button(tool_row, "Reset Pose", "ButtonResetPose", Callable(self, "_on_reset_pose_pressed"))
 	_make_button(tool_row, "Reset Camera", "ButtonResetCamera", Callable(self, "_on_reset_camera_pressed"))
-	_make_button(tool_row, "Reset Character", "ButtonDebugSafeReset", Callable(self, "_on_safe_reset_pressed"))
+	_make_button(tools, "Reset Character", "ButtonDebugSafeReset", Callable(self, "_on_safe_reset_pressed"))
 	_make_button(tools, "Sample Performance Now", "ButtonSampleStats", Callable(self, "_on_sample_stats_pressed"))
 	var raw := _collapsible_section(holder, "System status (raw)", "diagnostics_raw", true)
 	raw.add_child(_label("Character & controls", "", 14, ACCENT))
@@ -1657,6 +1967,9 @@ func _build_diagnostics_tab() -> void:
 	raw.add_child(_perf_stats)
 	_render_status = _raw_label("RenderStatus")
 	raw.add_child(_render_status)
+	raw.add_child(_label("Model & clothing visibility", "", 14, ACCENT))
+	_visibility_status = _raw_label("VisibilityStatus")
+	raw.add_child(_visibility_status)
 	var rejected_section := _collapsible_section(holder, "Recent blocked requests", "diagnostics_rejected", true)
 	_debug_rejected = _raw_label("DebugRejected")
 	rejected_section.add_child(_debug_rejected)
@@ -1737,7 +2050,14 @@ func _refresh_render_status() -> void:
 		return
 	var cloth := _rig.get_cloth_material_state() if _rig != null else {}
 	var lod := _performance.get_lod_scheme() if _performance != null else {}
-	_render_status.text = "Cloth double-sided override: %s (%d surfaces) | source shader derived, authored materials untouched\nDetail handoff: high end %.1f m / low begin %.1f m (overlap %.1f m)\nCamera near clip %.2f m | collision sphere radius %.2f m + %.2f m margin | hide body under %.2f m\nCamera actual/target distance: %.2f / %.2f m | body hidden for camera: %s" % [
+	var audit := _rig.get_render_audit() if _rig != null else {}
+	_render_status.text = "Render material fix (Mode 5): %d surfaces — %d opaque (ALPHA writers %d), %d transparent eye (ALPHA writers %d), %d cloth double-sided, %d dot, %d outline passes, %d concealed\nTransparent eye materials: %s | authored materials untouched: %s\nCloth double-sided override: %s (%d surfaces) | source shader derived, original outline next-pass preserved\nDetail handoff: high end %.1f m / low begin %.1f m (overlap %.1f m)\nCamera near clip %.2f m | collision sphere radius %.2f m + %.2f m margin | hide body under %.2f m\nCamera actual/target distance: %.2f / %.2f m | body hidden for camera: %s" % [
+		int(audit.get("surfaces", 0)), int(audit.get("opaque_surfaces", 0)), int(audit.get("opaque_alpha_writers", 0)),
+		int(audit.get("transparent_surfaces", 0)), int(audit.get("transparent_alpha_writers", 0)),
+		int(audit.get("cloth_surfaces", 0)), int(audit.get("dot_surfaces", 0)),
+		int(audit.get("outline_next_passes", 0)), int(audit.get("concealed_surfaces", 0)),
+		", ".join(audit.get("transparent_materials", []) if audit.get("transparent_materials", []) is Array else PackedStringArray()),
+		str(audit.get("authored_materials_untouched", false)),
 		str(cloth.get("double_sided", false)), int(cloth.get("surfaces", 0)),
 		float(lod.get("high_end", 0.0)), float(lod.get("low_begin", 0.0)), float(lod.get("overlap", 0.0)),
 		_camera.near_clip if _camera != null else 0.0,
@@ -1748,6 +2068,364 @@ func _refresh_render_status() -> void:
 		_camera.GetTargetDistance() if _camera != null else 0.0,
 		str(_rig.is_hidden_for_camera()) if _rig != null else "false",
 	]
+	if _visibility_status != null and _appearance != null:
+		var vis_summary := _appearance.get_visibility_summary()
+		var hidden_ids := PackedStringArray()
+		for item_id in _appearance.get_visibility_manager().get_leaf_ids():
+			if not _appearance.is_item_visible(item_id):
+				hidden_ids.append(String(item_id))
+		var visible_count := 0
+		var total_leaves := 0
+		if _appearance.get_visibility_manager() != null:
+			for leaf in _appearance.get_visibility_manager().get_leaf_ids():
+				total_leaves += 1
+				if _appearance.is_item_visible(leaf):
+					visible_count += 1
+		_visibility_status.text = "Temporary visibility: %d / %d parts shown | hidden parts: %s | mixed groups: %d\nVisibility is separate from equipment IDs. Hidden body parts use discarded surface overrides; hidden meshes use MeshInstance3D.visible. Clothing hides paired high/low nodes; saving persists these booleans." % [
+			visible_count, total_leaves,
+			", ".join(hidden_ids) if not hidden_ids.is_empty() else "none",
+			int(vis_summary.get("mixed_groups", 0)),
+		]
+
+
+# ---------------------------------------------------------------------------
+# Panel touch scrolling, tap-versus-drag and input ownership
+# ---------------------------------------------------------------------------
+
+func _input(event: InputEvent) -> void:
+	# Only the expanded, visible panel scrolls. All other touches are left to
+	# native GUI controls or CharacterTouchControls exactly as before.
+	if event is InputEventScreenTouch:
+		_handle_panel_screen_touch(event as InputEventScreenTouch)
+	elif event is InputEventScreenDrag:
+		_handle_panel_screen_drag(event as InputEventScreenDrag)
+	elif event is InputEventMouseButton or event is InputEventMouseMotion:
+		# On Android Godot may additionally emulate mouse events from the same
+		# touch. Touch gestures already consumed by the panel must not reach
+		# buttons a second time through that emulation. Excluded controls
+		# (sliders, popups) never arm this guard, so their native input works.
+		if _should_suppress_emulated_mouse(event):
+			get_viewport().set_input_as_handled()
+
+
+func _panel_accepts_gestures() -> bool:
+	return _ui_visible and not _panel_collapsed and _panel != null and _panel.visible and _scroll != null and _scroll.is_visible_in_tree()
+
+
+func _handle_panel_screen_touch(event: InputEventScreenTouch) -> void:
+	if not _panel_accepts_gestures():
+		if event.pressed and not _panel_touches.is_empty():
+			cancel_panel_gestures()
+		return
+	var pos := event.position
+	if _has_open_popup():
+		return
+	var inside := _scroll.get_global_rect().has_point(pos)
+	if event.canceled:
+		if _panel_touches.has(event.index):
+			_panel_touches.erase(event.index)
+			if _panel_scroll_touch_index == event.index:
+				_panel_scroll_touch_index = -1
+				_panel_scroll_dragging = false
+			_panel_scroll_velocity = 0.0
+			get_viewport().set_input_as_handled()
+		return
+	if event.pressed:
+		if not inside:
+			return
+		# A new finger on the panel stops any remaining fling immediately.
+		_panel_scroll_velocity = 0.0
+		if _is_pointer_over_exclusive_control(pos):
+			# Slider/scrollbar/OptionButton/ColorPicker keeps native ownership;
+			# do not consume, do not scroll, do not replay a tap.
+			return
+		if _panel_touches.has(event.index):
+			# Defensive: a lost release must not leave a stale gesture behind.
+			_panel_touches.erase(event.index)
+		var now := Time.get_ticks_msec()
+		_panel_touches[event.index] = {
+			"start": pos,
+			"last": pos,
+			"start_msec": now,
+			"last_msec": now,
+			"scrolling": false,
+			"cancelled": _panel_scroll_touch_index != -1,
+			"velocity": 0.0,
+		}
+		_arm_emulated_mouse_guard(pos)
+		get_viewport().set_input_as_handled()
+		return
+	# Release.
+	if not _panel_touches.has(event.index):
+		# Release for a touch that never belonged to the panel (e.g. slider,
+		# header, game gesture): leave native handling untouched.
+		return
+	var info := _panel_touches[event.index] as Dictionary
+	_panel_touches.erase(event.index)
+	get_viewport().set_input_as_handled()
+	_arm_emulated_mouse_guard(pos)
+	var now := Time.get_ticks_msec()
+	var was_scroller := _panel_scroll_touch_index == event.index
+	if was_scroller:
+		_panel_scroll_touch_index = -1
+		_panel_scroll_dragging = false
+		var fling_velocity := float(info.get("velocity", 0.0))
+		var since_last_drag := now - int(info.get("last_msec", now))
+		if since_last_drag <= 110 and absf(fling_velocity) >= PANEL_FLING_MIN_SPEED:
+			_panel_scroll_velocity = clampf(fling_velocity, -PANEL_FLING_MAX_SPEED, PANEL_FLING_MAX_SPEED)
+		else:
+			_panel_scroll_velocity = 0.0
+		return
+	if bool(info.get("scrolling", false)) or bool(info.get("cancelled", false)):
+		return
+	# Tap versus drag: only a short, nearly stationary touch activates a control.
+	var start_pos: Vector2 = info.get("start", pos) as Vector2
+	var duration := now - int(info.get("start_msec", now))
+	if pos.distance_to(start_pos) <= PANEL_DRAG_THRESHOLD and duration <= PANEL_TAP_MAX_DURATION_MS:
+		var button := _find_tappable_button_at(start_pos)
+		if button != null:
+			_activate_button_manually(button)
+
+
+func _handle_panel_screen_drag(event: InputEventScreenDrag) -> void:
+	if not _panel_touches.has(event.index):
+		return
+	if not _panel_accepts_gestures():
+		cancel_panel_gestures()
+		return
+	var info := _panel_touches[event.index] as Dictionary
+	var pos := event.position
+	var last: Vector2 = info.get("last", pos) as Vector2
+	var delta := pos - last
+	if delta.is_zero_approx() and not event.relative.is_zero_approx():
+		delta = event.relative
+	var start: Vector2 = info.get("start", pos) as Vector2
+	var now := Time.get_ticks_msec()
+	var previous_msec := int(info.get("last_msec", now))
+	info["last"] = pos
+	info["last_msec"] = now
+	var scrolling := bool(info.get("scrolling", false))
+	if not scrolling:
+		var travel := pos - start
+		if travel.length() < PANEL_DRAG_THRESHOLD:
+			_panel_touches[event.index] = info
+			get_viewport().set_input_as_handled()
+			return
+		# Vertical swipes scroll; clearly horizontal swipes stay inert (no
+		# horizontal scrolling in this drawer).
+		if absf(travel.x) > absf(travel.y) * 1.35:
+			# Preserve the original press point; a completed swipe is never a tap.
+			info["cancelled"] = true
+			info["velocity"] = 0.0
+			_panel_touches[event.index] = info
+			get_viewport().set_input_as_handled()
+			return
+		if _panel_scroll_touch_index != -1 and _panel_scroll_touch_index != event.index:
+			# Another finger already owns scrolling; this pointer stays a no-op.
+			_panel_touches[event.index] = info
+			get_viewport().set_input_as_handled()
+			return
+		info["scrolling"] = true
+		_panel_scroll_touch_index = event.index
+		_panel_scroll_dragging = true
+		_panel_scroll_velocity = 0.0
+		# A second resting finger must not turn into an accidental tap while the
+		# first finger is scrolling.
+		for other_index in _panel_touches:
+			if int(other_index) != event.index:
+				var other := _panel_touches[other_index] as Dictionary
+				other["cancelled"] = true
+				_panel_touches[other_index] = other
+		# Anchor content to the finger: apply the full travel since press.
+		_scroll_panel_by(-travel.y)
+		var dt := maxf(0.001, float(now - int(info.get("start_msec", now))) / 1000.0)
+		info["velocity"] = clampf(travel.y / dt, -PANEL_FLING_MAX_SPEED, PANEL_FLING_MAX_SPEED)
+		_panel_touches[event.index] = info
+		get_viewport().set_input_as_handled()
+		return
+	if _panel_scroll_touch_index != event.index:
+		_panel_touches[event.index] = info
+		get_viewport().set_input_as_handled()
+		return
+	var dt := maxf(0.001, float(now - previous_msec) / 1000.0)
+	_scroll_panel_by(-delta.y)
+	# Exponential smoothing avoids jitter from irregular Android touch rates.
+	var prev_velocity := float(info.get("velocity", 0.0))
+	var inst_velocity := delta.y / dt
+	info["velocity"] = clampf(lerpf(prev_velocity, inst_velocity, 0.55), -PANEL_FLING_MAX_SPEED, PANEL_FLING_MAX_SPEED)
+	_panel_touches[event.index] = info
+	get_viewport().set_input_as_handled()
+
+
+func _scroll_panel_by(delta_pixels: float) -> void:
+	if _scroll == null:
+		return
+	var max_scroll := _max_panel_scroll()
+	if max_scroll <= 0:
+		return
+	var target := clampf(float(_scroll.scroll_vertical) + delta_pixels, 0.0, float(max_scroll))
+	_scroll.scroll_vertical = int(round(target))
+
+
+func _max_panel_scroll() -> int:
+	if _scroll == null:
+		return 0
+	var bar := _scroll.get_v_scroll_bar()
+	if bar == null:
+		return 0
+	return maxi(0, int(ceil(bar.max_value - bar.page)))
+
+
+func _update_panel_inertia(delta: float) -> void:
+	if absf(_panel_scroll_velocity) < 1.0:
+		_panel_scroll_velocity = 0.0
+		return
+	if not _panel_accepts_gestures() or _panel_scroll_touch_index != -1 or not _panel_touches.is_empty():
+		_panel_scroll_velocity = 0.0
+		return
+	var before := _scroll.scroll_vertical
+	_scroll_panel_by(-_panel_scroll_velocity * delta)
+	var after := _scroll.scroll_vertical
+	if after == before:
+		_panel_scroll_velocity = 0.0
+		return
+	_panel_scroll_velocity *= exp(-PANEL_FLING_FRICTION * delta)
+	if absf(_panel_scroll_velocity) < 12.0:
+		_panel_scroll_velocity = 0.0
+
+
+func cancel_panel_gestures() -> void:
+	_panel_touches.clear()
+	_panel_scroll_touch_index = -1
+	_panel_scroll_dragging = false
+	_panel_scroll_velocity = 0.0
+
+
+func is_panel_scroll_dragging() -> bool:
+	return _panel_scroll_dragging
+
+
+func get_panel_scroll_velocity() -> float:
+	return _panel_scroll_velocity
+
+
+func _arm_emulated_mouse_guard(pos: Vector2) -> void:
+	_suppress_emulated_mouse_until_msec = Time.get_ticks_msec() + PANEL_EMULATED_MOUSE_GUARD_MS
+	_suppress_emulated_mouse_origin = pos
+
+
+func _should_suppress_emulated_mouse(event: InputEvent) -> bool:
+	if Time.get_ticks_msec() > _suppress_emulated_mouse_until_msec:
+		return false
+	if not _panel_touches.is_empty() or _panel_scroll_touch_index != -1:
+		return true
+	var pos: Vector2 = event.position
+	return pos.distance_to(_suppress_emulated_mouse_origin) <= 120.0
+
+
+func _collect_controls_at(node: Node, pos: Vector2, out: Array[Control]) -> void:
+	# Depth-first, back-to-front order: later siblings draw on top.
+	if node is Control:
+		var control := node as Control
+		if not control.is_visible_in_tree():
+			return
+		if control.get_global_rect().has_point(pos):
+			for child in control.get_children():
+				_collect_controls_at(child, pos, out)
+			out.append(control)
+			return
+	for child in node.get_children():
+		_collect_controls_at(child, pos, out)
+
+
+func _controls_under_scroll_point(pos: Vector2) -> Array[Control]:
+	var result: Array[Control] = []
+	if _scroll == null or not _scroll.is_visible_in_tree():
+		return result
+	if not _scroll.get_global_rect().has_point(pos):
+		return result
+	# Only controls inside the current tab's content can be hit. Start from the
+	# ScrollContainer so its clipping viewport semantics apply.
+	_collect_controls_at(_scroll, pos, result)
+	return result
+
+
+func _is_scroll_excluded_control(control: Control) -> bool:
+	# Range covers HSlider/VSlider and HScrollBar/VScrollBar. OptionButton and
+	# ColorPickerButton open popups with their own touch handling. Text entries
+	# and SpinBox are not used in this UI but are kept exclusive for safety.
+	return control is Range or control is OptionButton or control is ColorPickerButton or control is LineEdit or control is TextEdit or control is SpinBox
+
+
+func _is_pointer_over_exclusive_control(pos: Vector2) -> bool:
+	for control in _controls_under_scroll_point(pos):
+		if _is_scroll_excluded_control(control):
+			return true
+	# A nested ScrollContainer (none today) would also own its own scrolling.
+	for node in _scroll_content.find_children("*", "ScrollContainer", true, false):
+		var nested := node as ScrollContainer
+		if nested != null and nested != _scroll and nested.is_visible_in_tree() and nested.get_global_rect().has_point(pos):
+			return true
+	return false
+
+
+func _is_manual_button(control: Control) -> bool:
+	if not (control is Button):
+		return false
+	if control is OptionButton or control is ColorPickerButton or control is MenuButton:
+		return false
+	return true
+
+
+func _find_tappable_button_at(pos: Vector2) -> Button:
+	var controls := _controls_under_scroll_point(pos)
+	# Controls are appended deepest-first/back-to-front, so the first tappable
+	# button is the topmost one under the finger.
+	for i in range(controls.size() - 1, -1, -1):
+		var control := controls[i]
+		if not _is_manual_button(control):
+			continue
+		var button := control as Button
+		if button.disabled or not button.is_visible_in_tree():
+			continue
+		# Ignore buttons clipped outside the scroll viewport (their rect may
+		# mathematically touch a point under an overlapping sibling header).
+		if not _scroll.get_global_rect().intersects(button.get_global_rect()):
+			continue
+		return button
+	return null
+
+
+func _activate_button_manually(button: Button) -> void:
+	if button == null or button.disabled:
+		return
+	if button.toggle_mode:
+		var target := not button.button_pressed
+		if button.button_group != null:
+			# Same behavior as a native click: select this member, keep one on.
+			for other in button.button_group.get_buttons():
+				if other != button:
+					other.set_pressed_no_signal(false)
+		# Programmatic assignment emits toggled (used by section headers and all
+		# CheckBox/CheckButton controls).
+		button.button_pressed = target
+		button.pressed.emit()
+		return
+	button.pressed.emit()
+
+
+func _has_open_popup() -> bool:
+	if _root == null or not _root.is_inside_tree():
+		return false
+	for node in _root.find_children("*", "Popup", true, false):
+		var popup := node as Window
+		if popup != null and popup.visible:
+			return true
+	for node in _root.find_children("*", "Window", true, false):
+		var window := node as Window
+		if window != null and window != get_window() and window.visible:
+			return true
+	return false
 
 
 # ---------------------------------------------------------------------------
@@ -1778,6 +2456,7 @@ func _on_command_result(result: CharacterCommandResult) -> void:
 
 
 func _process(delta: float) -> void:
+	_update_panel_inertia(delta)
 	_refresh_timer += delta
 	if _refresh_timer < 0.12:
 		return
@@ -1796,6 +2475,8 @@ func _refresh_active_tab() -> void:
 			_refresh_pose_tab()
 		&"customize":
 			_refresh_appearance_tab()
+		&"model":
+			_refresh_visibility_tab()
 		&"graphics":
 			_refresh_performance_tab()
 		&"diagnostics":

@@ -193,7 +193,7 @@ jobs:
             --exit-code "$status" \
             --require "Godot Engine v$GODOT_TEMPLATE_VERSION"
 
-      - name: Run character foundation automated suite (1,405 checks)
+      - name: Run character foundation automated suite (1,633 checks)
         run: |
           set -euo pipefail
           status=0
@@ -204,8 +204,24 @@ jobs:
             --log build/ci-logs/test_character_foundation.log \
             --exit-code "$status" \
             --require "Godot Engine v$GODOT_TEMPLATE_VERSION" \
-            --require "SENTINELS: 9/9 test sections reached their completion sentinel." \
-            --require-regex '^PASS: 1405 checks, 0 failures\.$'
+            --require "SENTINELS: 12/12 test sections reached their completion sentinel." \
+            --require-regex '^PASS: 1633 checks, 0 failures\.$'
+
+      - name: Verify appearance persistence across fresh processes
+        run: |
+          set -euo pipefail
+          export CHARACTER_STARTUP_TEST_ROOT="$(mktemp -d "$RUNNER_TEMP/character-startup-XXXXXX")"
+          export XDG_DATA_HOME="$CHARACTER_STARTUP_TEST_ROOT"
+          for phase in write read invalid; do
+            status=0
+            timeout 180 godot --headless --path . --script res://tests/test_startup_persistence.gd -- "$phase" \
+              > "build/ci-logs/startup-$phase.log" 2>&1 || status=$?
+            cat "build/ci-logs/startup-$phase.log"
+            python3 tools/ci/check_log.py \
+              --log "build/ci-logs/startup-$phase.log" \
+              --exit-code "$status" \
+              --require "STARTUP: PASS $phase"
+          done
 
       - name: Run player smoke test
         run: |

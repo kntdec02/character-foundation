@@ -13,6 +13,7 @@ extends Node
 signal appearance_changed(state: Dictionary)
 signal body_parameters_changed(parameters: Dictionary, height_scale: float, width_scale: float, leg_extension: float)
 signal slot_changed(slot: StringName, asset_id: StringName)
+signal visibility_changed(changed: Dictionary)
 
 const SCHEMA_VERSION: int = 1
 const TINT_SHADER_PATH: String = "res://scripts/character/shaders/character_tint_cell.gdshader"
@@ -52,7 +53,7 @@ var _controller: CharacterController
 var _face_animator: FaceAnimator
 var _primary_skeleton: Skeleton3D
 var _contract: SkeletonContract
-var _tint_shader: Shader
+var _visibility: CharacterVisibilityManager
 var _assets: Dictionary = {}  # StringName slot -> {StringName id -> AppearanceAsset}
 var _defaults: Dictionary = {}  # StringName slot -> StringName id
 var _equipped: Dictionary = {}  # StringName slot -> StringName id
@@ -66,6 +67,8 @@ var _active_preset: StringName = &""
 var _last_leg_extension: float = 0.0
 var _setup_done: bool = false
 var _state_applied: bool = false
+var _startup_load_attempted: bool = false
+var _startup_save_status: String = "defaults"
 
 
 func _ready() -> void:
@@ -74,15 +77,47 @@ func _ready() -> void:
 
 
 func _deferred_initial_apply() -> void:
+	if _state_applied or _startup_load_attempted:
+		return
+	_startup_load_attempted = true
+	# Restart persistence: if the user saved a look (including Model & Clothing
+	# visibility booleans) to the default data-only save, restore it on boot.
+	# Missing or invalid saves fail safe to the built-in default state.
+	var startup := LoadStartupSave()
+	if startup != null and startup.is_ok() and startup.reason != &"no_save":
+		return
+	if _startup_save_status != "invalid_save":
+		_startup_save_status = "defaults"
 	if not _state_applied:
 		_apply_all_state()
+
+
+func LoadStartupSave() -> CharacterCommandResult:
+	## Boot-time restore of user://rosalie_appearance.json. Returns no_save when
+	## no file exists; malformed/unsupported saves are reported and ignored.
+	if not _ensure_setup():
+		return CharacterCommandResult.blocked(&"rig_not_ready", "Appearance rig is not ready.")
+	if not FileAccess.file_exists(DEFAULT_SAVE_PATH):
+		_startup_save_status = "defaults"
+		return CharacterCommandResult.accepted(&"no_save", "No saved appearance was found; using built-in defaults.", {"path": DEFAULT_SAVE_PATH})
+	var result := Load(DEFAULT_SAVE_PATH)
+	if result != null and result.is_ok():
+		_startup_save_status = "loaded"
+	else:
+		_startup_save_status = "invalid_save"
+		if result != null:
+			result.message = "Saved appearance was ignored on startup; using built-in defaults. %s" % result.message
+	return result
+
+
+func get_startup_save_status() -> String:
+	return _startup_save_status
 
 
 func _ensure_setup() -> bool:
 	if _setup_done:
 		return true
 	_setup_done = true
-	_tint_shader = load(TINT_SHADER_PATH) as Shader
 	_rig = get_node_or_null(rig_path) as CharacterRig
 	_controller = get_node_or_null(controller_path) as CharacterController
 	if _rig == null and get_parent() != null:
@@ -100,6 +135,9 @@ func _ensure_setup() -> bool:
 		return false
 	_contract = SkeletonContract.new()
 	_contract.compute_from_skeleton(_primary_skeleton)
+	_visibility = CharacterVisibilityManager.new()
+	_visibility.setup(_rig)
+	_visibility.set_accessory_apply_callback(Callable(self, "_apply_accessory_visibility"))
 	_build_registry()
 	_reset_state_to_defaults_in_memory()
 	return true
@@ -116,6 +154,8 @@ func _reset_state_to_defaults_in_memory() -> void:
 		_colors[channel] = Color.WHITE
 	_active_preset = &"default"
 	_material_override_counts.clear()
+	if _visibility != null:
+		_visibility.restore_defaults(false)
 
 
 # ---------------------------------------------------------------------------
@@ -428,6 +468,8 @@ func _build_ribbon_accessory(asset: AppearanceAsset) -> CharacterCommandResult:
 	_remove_accessory_nodes()
 	_accessory_attachments = new_attachments
 	_accessory_meshes = new_meshes
+	var item_visible := _visibility.is_item_visible(&"accessory_ribbon") if _visibility != null else true
+	_apply_accessory_visibility(item_visible)
 	return CharacterCommandResult.accepted(&"accessory_built", "Built ribbon accessory on %d skeletons." % new_attachments.size())
 
 
@@ -516,54 +558,15 @@ func _color_components_finite(color: Color) -> bool:
 
 
 func _apply_color(channel: String, color: Color) -> void:
-	var visuals := _rig.get_visuals()
-	if visuals == null:
+	## Tint application is delegated to CharacterRig's material manager so the
+	## no-ALPHA render variants are never cleared or replaced with an ALPHA
+	## shader. Neutral white is still written to the opaque override; the
+	## reported count remains 0 to mean "no non-neutral colour applied".
+	var manager := _rig.get_material_manager() if _rig != null else null
+	if manager == null:
+		_material_override_counts[channel] = 0
 		return
-	var count := 0
-	var is_neutral := color.r >= 0.999 and color.g >= 0.999 and color.b >= 0.999
-	for node in visuals.find_children("*", "MeshInstance3D", true, false):
-		var mi := node as MeshInstance3D
-		if mi.mesh == null:
-			continue
-		for si in mi.mesh.get_surface_count():
-			var source := mi.mesh.surface_get_material(si) as ShaderMaterial
-			if source == null or not _material_matches_channel(mi, source, channel):
-				continue
-			if is_neutral:
-				mi.set_surface_override_material(si, null)
-			else:
-				var override_material := _make_tint_material(source, color)
-				mi.set_surface_override_material(si, override_material)
-				count += 1
-	_material_override_counts[channel] = count
-
-
-func _material_matches_channel(mi: MeshInstance3D, material: ShaderMaterial, channel: String) -> bool:
-	var file := material.resource_path.get_file()
-	if channel == "skin":
-		return SKIN_MATERIAL_FILES.has(file)
-	if channel == "eyes":
-		return EYE_MATERIAL_FILES.has(file)
-	if channel == "hair":
-		return HAIR_MATERIAL_FILES.has(file) and String(mi.name).begins_with("Hair_")
-	return false
-
-
-func _make_tint_material(source: ShaderMaterial, color: Color) -> ShaderMaterial:
-	var mat := ShaderMaterial.new()
-	mat.shader = _tint_shader
-	mat.resource_name = "%s_tinted" % source.resource_path.get_file().get_basename()
-	mat.render_priority = source.render_priority
-	mat.next_pass = source.next_pass
-	for prop in source.get_property_list():
-		var prop_name: String = prop["name"]
-		if prop_name.begins_with("shader_parameter/"):
-			var key := prop_name.trim_prefix("shader_parameter/")
-			var value: Variant = source.get_shader_parameter(key)
-			if value != null:
-				mat.set_shader_parameter(key, value)
-	mat.set_shader_parameter("albedo_color", color)
-	return mat
+	_material_override_counts[channel] = manager.apply_color(StringName(channel), color)
 
 
 # ---------------------------------------------------------------------------
@@ -646,6 +649,103 @@ func _compute_leg_extension(height_scale: float, limb_length: float) -> float:
 
 
 # ---------------------------------------------------------------------------
+# Model & Clothing visibility (temporary presentation state)
+# ---------------------------------------------------------------------------
+
+func get_visibility_manager() -> CharacterVisibilityManager:
+	_ensure_setup()
+	return _visibility
+
+
+func get_visibility_state() -> Dictionary:
+	_ensure_setup()
+	if _visibility == null:
+		return {}
+	return _visibility.get_visibility_state()
+
+
+func is_item_visible(item_id: StringName) -> bool:
+	_ensure_setup()
+	return _visibility != null and _visibility.is_item_visible(item_id)
+
+
+func get_visibility_group_state(item_id: StringName) -> String:
+	_ensure_setup()
+	if _visibility == null:
+		return "off"
+	return _visibility.get_group_state_name(item_id)
+
+
+func get_visibility_summary() -> Dictionary:
+	_ensure_setup()
+	if _visibility == null:
+		return {}
+	return _visibility.get_summary()
+
+
+func SetItemVisible(item_id: StringName, visible: bool) -> CharacterCommandResult:
+	if not _ensure_setup():
+		return CharacterCommandResult.blocked(&"rig_not_ready", "Appearance rig is not ready.")
+	if _visibility == null or not _visibility.has_item(item_id):
+		return CharacterCommandResult.blocked(&"unknown_visibility_item", "Visibility item '%s' does not exist." % String(item_id), {"item": String(item_id)})
+	_ensure_applied()
+	var outcome := _visibility.set_item_visible(item_id, visible, true)
+	if int(outcome.get("changed", 0)) == 0:
+		return CharacterCommandResult.accepted(&"visibility_unchanged", "'%s' visibility is already %s." % [_visibility.get_label(item_id), "shown" if visible else "hidden"], {"item": String(item_id), "visible": visible})
+	visibility_changed.emit(_visibility.get_visibility_state())
+	appearance_changed.emit(get_state())
+	return CharacterCommandResult.accepted(&"visibility_changed", "'%s' visibility %s." % [_visibility.get_label(item_id), "shown" if visible else "hidden"], {"item": String(item_id), "visible": visible, "leaves_changed": int(outcome.get("changed", 0))})
+
+
+func SetAllVisible(visible: bool) -> CharacterCommandResult:
+	if not _ensure_setup():
+		return CharacterCommandResult.blocked(&"rig_not_ready", "Appearance rig is not ready.")
+	_ensure_applied()
+	var changed := _visibility.set_all_visible(visible, true)
+	if changed == 0:
+		return CharacterCommandResult.accepted(&"visibility_unchanged", "All model and clothing items are already %s." % ("shown" if visible else "hidden"), {"visible": visible})
+	visibility_changed.emit(_visibility.get_visibility_state())
+	appearance_changed.emit(get_state())
+	return CharacterCommandResult.accepted(&"visibility_changed", "All model and clothing items %s." % ("shown" if visible else "hidden"), {"visible": visible, "leaves_changed": changed})
+
+
+func RestoreVisibilityDefaults() -> CharacterCommandResult:
+	if not _ensure_setup():
+		return CharacterCommandResult.blocked(&"rig_not_ready", "Appearance rig is not ready.")
+	_ensure_applied()
+	var before := _visibility.get_visibility_state()
+	_visibility.restore_defaults(true)
+	var changed := 0
+	var after := _visibility.get_visibility_state()
+	for key in before:
+		if bool(before[key]) != bool(after.get(key, true)):
+			changed += 1
+	if changed == 0:
+		return CharacterCommandResult.accepted(&"visibility_unchanged", "Model and clothing visibility already matches defaults.", {"leaves_changed": 0})
+	visibility_changed.emit(after)
+	appearance_changed.emit(get_state())
+	return CharacterCommandResult.accepted(&"visibility_restored", "Model and clothing visibility restored to defaults.", {"leaves_changed": changed})
+
+
+func _apply_accessory_visibility(item_visible: bool = true) -> void:
+	## Accessory visibility is a temporary appearance layer independent of the
+	## equipped ID and the PerformanceManager "Show Accessories" gate. The
+	## effective node state is appearance_visible AND performance gate.
+	# New meshes are installed before Equip commits the equipment ID.
+	if _accessory_meshes.is_empty():
+		return
+	var perf := get_parent().get_node_or_null("Performance") as PerformanceManager if get_parent() != null else null
+	var gate := perf.are_accessories_visible() if perf != null else true
+	for mesh in _accessory_meshes:
+		if mesh == null or not is_instance_valid(mesh):
+			continue
+		mesh.set_meta(&"appearance_visible", item_visible)
+		var shown := item_visible and gate
+		mesh.visible = shown
+		mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if shown else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+
+# ---------------------------------------------------------------------------
 # State, presets and save/load
 # ---------------------------------------------------------------------------
 
@@ -663,6 +763,7 @@ func get_state() -> Dictionary:
 	return {
 		"schema_version": SCHEMA_VERSION,
 		"id": String(_active_preset) if _active_preset != &"" else "custom",
+		"visibility": _visibility.get_visibility_state() if _visibility != null else {},
 		"parameters": {
 			"height": float(_body_parameters["height"]),
 			"limb_length": float(_body_parameters["limb_length"]),
@@ -830,6 +931,20 @@ func _validate_state(data: Dictionary) -> CharacterCommandResult:
 		if not validation.is_ok():
 			return CharacterCommandResult.blocked(&"incompatible_asset", "Equipment asset '%s' failed compatibility validation: %s" % [String(asset_id), validation.message], {"slot": String(slot), "asset": String(asset_id), "cause": String(validation.reason)})
 		(normalized["equipment"] as Dictionary)[String(slot)] = String(asset_id)
+	# Visibility (optional for backward compatibility with older saves/presets;
+	# missing items use the visible defaults).
+	if state.has("visibility"):
+		var visibility_data: Variant = state.get("visibility")
+		if not (visibility_data is Dictionary):
+			return CharacterCommandResult.blocked(&"invalid_visibility", "visibility must be a dictionary.")
+		for item_key in (visibility_data as Dictionary):
+			var item_id := StringName(String(item_key))
+			if _visibility == null or not _visibility.is_leaf(item_id):
+				return CharacterCommandResult.blocked(&"unknown_visibility_item", "Visibility references unknown leaf item '%s'." % String(item_key), {"item": String(item_key)})
+			var raw_visible: Variant = (visibility_data as Dictionary)[item_key]
+			if not (raw_visible is bool):
+				return CharacterCommandResult.blocked(&"invalid_visibility", "Visibility value for '%s' must be true or false." % String(item_key), {"item": String(item_key)})
+			(normalized["visibility"] as Dictionary)[String(item_id)] = bool(raw_visible)
 	# Parameters.
 	var parameters_data: Variant = state.get("parameters", {})
 	if not (parameters_data is Dictionary):
@@ -916,6 +1031,11 @@ func _apply_normalized_state(normalized: Dictionary) -> void:
 			_face_animator.set_manual_shape(StringName(shape_key), w)
 			if w > 0.0001:
 				_morphs[String(shape_key)] = w
+	# Visibility state is loaded before equipment rebuild so a newly equipped
+	# ribbon immediately respects the saved visibility; application happens
+	# after equipment exists.
+	if _visibility != null:
+		_visibility.set_visibility_state(normalized.get("visibility", {}) as Dictionary, false)
 	# Colors.
 	for channel in COLOR_CHANNELS:
 		var raw: Variant = (normalized["colors"] as Dictionary).get(channel, [1.0, 1.0, 1.0, 1.0])
@@ -943,6 +1063,8 @@ func _apply_normalized_state(normalized: Dictionary) -> void:
 		else:
 			var build_result := _build_ribbon_accessory(asset)
 			_equipped[&"accessory"] = target_accessory if build_result.is_ok() else &"none"
+	if _visibility != null:
+		_visibility.apply_all()
 	_apply_body_state()
 	_state_applied = true
 
@@ -965,6 +1087,8 @@ func _apply_all_state() -> void:
 	for channel in COLOR_CHANNELS:
 		var c: Color = _colors.get(channel, Color.WHITE) as Color
 		(normalized["colors"] as Dictionary)[channel] = [c.r, c.g, c.b, 1.0]
+	if _visibility != null:
+		(normalized["visibility"] as Dictionary).merge(_visibility.get_visibility_state(), true)
 	for slot in SLOTS:
 		var s := StringName(slot)
 		(normalized["equipment"] as Dictionary)[slot] = String(_equipped.get(s, _defaults[s]))
@@ -981,6 +1105,7 @@ func _builtin_default_state() -> Dictionary:
 	return {
 		"schema_version": SCHEMA_VERSION,
 		"id": "default",
+		"visibility": _visibility_default_state() if _visibility != null else {},
 		"parameters": {
 			"height": 1.0,
 			"limb_length": 1.0,
@@ -992,6 +1117,12 @@ func _builtin_default_state() -> Dictionary:
 		"equipment": equipment,
 	}
 
+
+func _visibility_default_state() -> Dictionary:
+	var out: Dictionary = {}
+	for leaf in _visibility.get_leaf_ids():
+		out[String(leaf)] = true
+	return out
 
 func _is_safe_id(id: String) -> bool:
 	if id.is_empty() or id.length() > 48:

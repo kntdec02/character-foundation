@@ -25,6 +25,13 @@ func _run() -> void:
 	print("SMOKE: panel rect=", ui.get_panel().get_global_rect() if ui != null else Rect2())
 	print("SMOKE: overlay snap=", overlay.get_overlay_snapshot() if overlay != null else {})
 	print("SMOKE: appearance=", player.get_node("Appearance").get_state())
+	var audit: Dictionary = player.get_model_pivot().get_render_audit()
+	print("SMOKE: Mode 5 render audit=", audit)
+	var appearance := player.get_node("Appearance") as AppearanceManager
+	if int(audit.get("opaque_alpha_writers", -1)) != 0 or int(audit.get("transparent_surfaces", 0)) != 4 or int(audit.get("outline_next_passes", 0)) != 31 or appearance.get_visibility_manager().get_leaf_ids().size() != 21:
+		print("SMOKE: FAIL integrated rendering/visibility contract")
+		quit(1)
+		return
 	print("SMOKE: stats=", player.get_node("Performance").sample_now())
 	print("SMOKE: PASS playground")
 	quit(0)

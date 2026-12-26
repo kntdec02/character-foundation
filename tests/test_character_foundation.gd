@@ -253,6 +253,11 @@ func _run() -> void:
 	_check(sample.to_dict().get("reason") == "why" and sample.to_dict().get("context", {}).get("a") == 1, "command result to_dict preserves reason/context")
 	_check(not sample.is_ok(), "blocked result is not ok")
 
+	# Isolate tests from any real user save; boot-time auto-load is covered
+	# explicitly and the original save is restored during cleanup.
+	_track_user_save_once()
+	if FileAccess.file_exists(AppearanceManager.DEFAULT_SAVE_PATH):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(AppearanceManager.DEFAULT_SAVE_PATH))
 	var packed := load("res://scenes/character_playground.tscn") as PackedScene
 	if not _check(packed != null, "playground scene loads"):
 		_finish()
@@ -281,16 +286,19 @@ func _run() -> void:
 	default_cam_max_pitch = cam.max_pitch_degrees
 
 	await _test_scene()
+	await _test_mode5_rendering()
 	await _test_movement()
 	await _test_camera()
 	await _test_input_and_touch()
 	await _test_rig()
 	await _test_appearance()
+	await _test_visibility_controls()
 	await _test_performance()
 	await _test_ui_and_debug()
+	await _test_mobile_panel_gestures()
 	await _test_cleanup_checks()
-	if _check(_completed_sections == 9, "all 9 test sections reached their completion sentinel without a runtime abort (%d/9)" % _completed_sections):
-		print("SENTINELS: 9/9 test sections reached their completion sentinel.")
+	if _check(_completed_sections == 12, "all 12 test sections reached their completion sentinel without a runtime abort (%d/12)" % _completed_sections):
+		print("SENTINELS: 12/12 test sections reached their completion sentinel.")
 	_finish()
 
 
@@ -308,6 +316,7 @@ func _finish() -> void:
 
 func _test_scene() -> void:
 	_section("Scene composition and authored assets")
+	_check(app.get_startup_save_status() == "defaults" and app.is_item_visible(&"character") and int(app.get_visibility_summary().get("hidden_leaves", -1)) == 0, "fresh startup with no saved file uses built-in appearance defaults with all parts visible")
 	_check(rig != null and cam != null and app != null and perf != null and driver != null and touch != null, "player components resolve")
 	_check(rig.get_guards().size() == 2, "two PoseGuard modifiers installed")
 	_check(rig.get_skeletons().size() == 2, "two Skeleton3D rigs")
@@ -349,8 +358,10 @@ func _test_scene() -> void:
 	_check(visuals != null and visuals.scene_file_path == "res://scenes/rosalie_blackwood.tscn", "original Rosalie scene instanced intact")
 	var hair_mesh := rig.get_primary_skeleton().get_node_or_null("Hair_Highpoly") as MeshInstance3D
 	if _check(hair_mesh != null, "Hair_Highpoly mesh present"):
-		var mat := hair_mesh.get_active_material(0)
-		_check(mat != null and mat.resource_path == "res://assets/Rosalie_Blackwood/materials/Hair_Material.tres", "authored hair material untouched")
+		var authored_hair := hair_mesh.mesh.surface_get_material(0) if hair_mesh.mesh != null else null
+		_check(authored_hair != null and authored_hair.resource_path == "res://assets/Rosalie_Blackwood/materials/Hair_Material.tres", "authored hair material untouched")
+		var active_hair := hair_mesh.get_active_material(0) as ShaderMaterial
+		_check(active_hair != null and active_hair != authored_hair and active_hair.get_meta(&"render_fix", &"") == &"opaque_cell" and active_hair.shader != null and active_hair.shader.resource_path == AppearanceManager.TINT_SHADER_PATH, "hair uses runtime opaque no-ALPHA variant with original authored resource preserved")
 
 	# Phase 2 rendering regression: runtime-only double-sided cloth fix and original assets intact.
 	var cloth_state := rig.get_cloth_material_state()
@@ -399,6 +410,217 @@ func _test_scene() -> void:
 	_check(cloth_overrides_ok, "every cloth surface override is derived, double-sided, textured and keeps outline next_pass")
 	_check(cloth_params_ok, "cloth overrides copy shader parameters and render priority")
 	_check(non_cloth_forced == 0, "non-cloth surfaces are not blindly forced two-sided")
+	_section_done()
+
+
+func _shader_has_alpha_write(shader: Shader) -> bool:
+	if shader == null:
+		return false
+	for raw_line in shader.code.split("\n"):
+		var line := raw_line
+		var comment_index := line.find("//")
+		if comment_index >= 0:
+			line = line.substr(0, comment_index)
+		var compact := line.replace(" ", "").replace("\t", "")
+		if compact.contains("ALPHA=") or compact.contains(".ALPHA="):
+			return true
+	return false
+
+
+func _capture_character_material_ids(visuals: Node) -> Dictionary:
+	var ids: Dictionary = {}
+	if visuals == null:
+		return ids
+	for node in visuals.find_children("*", "MeshInstance3D", true, false):
+		var mi := node as MeshInstance3D
+		if mi == null or mi.mesh == null:
+			continue
+		for surface_index in mi.mesh.get_surface_count():
+			var active := mi.get_active_material(surface_index) as Material
+			if active != null and active.has_meta(&"render_fix") and active.get_meta(&"render_fix") != &"surface_discard":
+				ids["%s:%d" % [String(mi.name), surface_index]] = active.get_instance_id()
+	return ids
+
+
+func _material_ids_equal(a: Dictionary, b: Dictionary) -> bool:
+	if a.size() != b.size():
+		return false
+	for key in a:
+		if int(b.get(key, -1)) != int(a[key]):
+			return false
+	return true
+
+
+func _test_mode5_rendering() -> void:
+	_section("Mode 5 opaque/transparent material fix, outlines and runtime stability")
+	var manager := rig.get_material_manager()
+	if not _check(manager != null, "CharacterMaterialManager available on rig"):
+		_section_done()
+		return
+	var audit := manager.get_render_audit()
+	_check(int(audit.get("surfaces", 0)) == 41, "render audit covers all 41 authored character shader surfaces")
+	_check(int(audit.get("opaque_surfaces", 0)) == 37 and int(audit.get("transparent_surfaces", 0)) == 4, "37 opaque surfaces and 4 genuinely transparent eye surfaces classified")
+	_check(int(audit.get("cloth_surfaces", 0)) == 26 and int(audit.get("dot_surfaces", 0)) == 2, "all 26 cloth surfaces double-sided and 2 dot surfaces handled")
+	_check(int(audit.get("outline_next_passes", 0)) == 31, "all 31 authored outline next-pass entries preserved")
+	_check(int(audit.get("opaque_alpha_writers", -1)) == 0, "no opaque variant writes ALPHA (Mode 5 depth-ordering fix)")
+	_check(int(audit.get("transparent_alpha_writers", -1)) == 4, "all 4 transparent eye surfaces still write ALPHA")
+	var transparent_materials: Array = audit.get("transparent_materials", []) as Array
+	_check(transparent_materials.size() == 2 and transparent_materials.has("Eye_Shadow_Material.tres") and transparent_materials.has("Iris_Higlights_Material.tres"), "transparent materials are exactly authored eye shadow and eye glare")
+	_check(bool(audit.get("authored_materials_untouched", false)), "runtime overrides report authored materials untouched")
+	_check(int(audit.get("concealed_surfaces", -1)) == 0, "no surfaces concealed in default state")
+
+	var authored_cell_shader := load(CharacterMaterialManager.AUTHORED_CELL_SHADER_PATH) as Shader
+	var opaque_cell_shader := load(CharacterMaterialManager.OPAQUE_CELL_SHADER_PATH) as Shader
+	var cloth_shader := load(CharacterMaterialManager.DOUBLE_SIDED_CLOTH_SHADER_PATH) as Shader
+	var dot_shader := load(CharacterMaterialManager.OPAQUE_DOT_SHADER_PATH) as Shader
+	var transparent_shader := load(CharacterMaterialManager.TRANSPARENT_CELL_SHADER_PATH) as Shader
+	var discard_shader := load(CharacterMaterialManager.DISCARD_SHADER_PATH) as Shader
+	_check(authored_cell_shader != null and _shader_has_alpha_write(authored_cell_shader), "authored cell shader reference still contains authored ALPHA output")
+	_check(opaque_cell_shader != null and not _shader_has_alpha_write(opaque_cell_shader) and opaque_cell_shader.code.contains("ALBEDO = final_albedo") and opaque_cell_shader.code.contains("EMISSION") and opaque_cell_shader.code.contains("tex_color.rgb * albedo_color"), "opaque cell variant removes ALPHA while preserving cel shading, rim emission and tint multiply")
+	_check(cloth_shader != null and not _shader_has_alpha_write(cloth_shader) and cloth_shader.code.contains("cull_disabled") and cloth_shader.code.contains("ALBEDO = final_albedo"), "cloth variant removes ALPHA, keeps cull_disabled and cel shading")
+	_check(dot_shader != null and not _shader_has_alpha_write(dot_shader) and dot_shader.code.contains("diffuse_toon") and dot_shader.code.contains("specular_toon"), "dot variant removes ALPHA and keeps toon shading")
+	_check(transparent_shader != null and _shader_has_alpha_write(transparent_shader) and transparent_shader.code.contains("ALPHA = final_alpha") and transparent_shader.code.contains("ALBEDO = final_albedo"), "transparent eye variant intentionally keeps authored ALPHA blending and cel shading")
+	_check(discard_shader != null and not _shader_has_alpha_write(discard_shader) and discard_shader.code.contains("discard") and discard_shader.code.contains("depth_draw_never") and discard_shader.code.contains("shadows_disabled"), "surface concealment shader discards fragments with no depth or shadow writes")
+
+	var visuals := rig.get_visuals()
+	var surface_issues: Array[String] = []
+	var surface_count := 0
+	var outline_count := 0
+	var transparent_count := 0
+	var category_counts: Dictionary = {"opaque_cell": 0, "double_sided_cloth": 0, "opaque_dot": 0, "transparent_eye": 0}
+	for node in visuals.find_children("*", "MeshInstance3D", true, false):
+		var mi := node as MeshInstance3D
+		if mi == null or mi.mesh == null:
+			continue
+		for surface_index in mi.mesh.get_surface_count():
+			var source := mi.mesh.surface_get_material(surface_index) as ShaderMaterial
+			if source == null or source.shader == null:
+				continue
+			var active := mi.get_active_material(surface_index) as ShaderMaterial
+			if active == null or not active.has_meta(&"render_fix"):
+				continue
+			var meta := StringName(active.get_meta(&"render_fix", &""))
+			if meta == &"surface_discard":
+				continue
+			surface_count += 1
+			var tag := "%s[%d]" % [String(mi.name), surface_index]
+			if active == source:
+				surface_issues.append("%s active is authored source" % tag)
+			if active.shader == null or active.shader == source.shader:
+				surface_issues.append("%s did not use derived shader" % tag)
+			if active.next_pass != source.next_pass:
+				surface_issues.append("%s next_pass not preserved" % tag)
+			if source.next_pass != null:
+				outline_count += 1
+			var authored_file := source.resource_path.get_file()
+			var stored_authored := String(active.get_meta(&"authored_material", ""))
+			if source.resource_path != "" and stored_authored != source.resource_path:
+				surface_issues.append("%s authored path meta mismatch" % tag)
+			if not category_counts.has(String(meta)):
+				surface_issues.append("%s unknown category %s" % [tag, String(meta)])
+				continue
+			category_counts[String(meta)] = int(category_counts[String(meta)]) + 1
+			match meta:
+				&"opaque_cell":
+					if active.shader != opaque_cell_shader or _shader_has_alpha_write(active.shader):
+						surface_issues.append("%s opaque shader mismatch" % tag)
+					if active.get_shader_parameter("albedo_texture") != source.get_shader_parameter("albedo_texture"):
+						surface_issues.append("%s albedo texture not preserved" % tag)
+					if active.get_shader_parameter("albedo_saturation") != source.get_shader_parameter("albedo_saturation"):
+						surface_issues.append("%s saturation not preserved" % tag)
+					if active.get_shader_parameter("emission_color") != source.get_shader_parameter("emission_color"):
+						surface_issues.append("%s rim emission parameters not copied" % tag)
+				&"double_sided_cloth":
+					if active.shader != cloth_shader or _shader_has_alpha_write(active.shader):
+						surface_issues.append("%s cloth shader mismatch" % tag)
+					if not CharacterMaterialManager.CLOTH_MATERIAL_FILES.has(authored_file):
+						surface_issues.append("%s unexpected cloth source %s" % [tag, authored_file])
+					if active.get_shader_parameter("albedo_texture") != source.get_shader_parameter("albedo_texture"):
+						surface_issues.append("%s cloth texture not preserved" % tag)
+				&"opaque_dot":
+					if active.shader != dot_shader or _shader_has_alpha_write(active.shader):
+						surface_issues.append("%s dot shader mismatch" % tag)
+					if active.get_shader_parameter("shadow_color") != source.get_shader_parameter("shadow_color"):
+						surface_issues.append("%s dot toon parameter not preserved" % tag)
+				&"transparent_eye":
+					transparent_count += 1
+					if active.shader != transparent_shader or not _shader_has_alpha_write(active.shader):
+						surface_issues.append("%s transparent shader mismatch" % tag)
+					if not CharacterMaterialManager.TRANSPARENT_MATERIAL_FILES.has(authored_file):
+						surface_issues.append("%s unexpected transparent source %s" % [tag, authored_file])
+					if active.get_shader_parameter("albedo_texture") != source.get_shader_parameter("albedo_texture"):
+						surface_issues.append("%s eye texture not preserved" % tag)
+					if authored_file == "Eye_Shadow_Material.tres" and not is_equal_approx(float(active.get_shader_parameter("alpha")), float(source.get_shader_parameter("alpha"))):
+						surface_issues.append("%s eye shadow alpha changed" % tag)
+					if authored_file == "Iris_Higlights_Material.tres":
+						var glare_texture := source.get_shader_parameter("albedo_texture") as Texture2D
+						if glare_texture == null or not glare_texture.resource_path.contains("Eye_Glare"):
+							surface_issues.append("%s glare texture missing" % tag)
+	_check(surface_count == 41, "runtime audit walked all 41 derived surfaces with render_fix metadata")
+	_check(_capture_character_material_ids(visuals).size() == 41, "all 41 managed surface overrides are discoverable on meshes")
+	_check(outline_count == 31 and transparent_count == 4, "walked outline count 31 and transparent eye count 4 match audit")
+	_check(int(category_counts.get("double_sided_cloth", 0)) == 26 and int(category_counts.get("opaque_dot", 0)) == 2 and int(category_counts.get("opaque_cell", 0)) == 9, "per-surface categories match audited authored assets (cloth 26, dot 2, opaque cell 9)")
+	_check(surface_issues.is_empty(), "all derived surface variants preserve source parameters, outlines and shader category (%s)" % ", ".join(surface_issues.slice(0, 4)))
+
+	# Colour tinting must update cached materials without replacing the render fix.
+	var body_hi := visuals.find_child("Body_Highpoly", true, false) as MeshInstance3D
+	var hair_hi := visuals.find_child("Hair_Highpoly", true, false) as MeshInstance3D
+	var cloth_hi := visuals.find_child("Cloth_Highpoly", true, false) as MeshInstance3D
+	if not _check(body_hi != null and hair_hi != null and cloth_hi != null, "body, hair and cloth meshes available for override stability checks"):
+		_section_done()
+		return
+	var body_override := body_hi.get_surface_override_material(0) as ShaderMaterial
+	var hair_override := hair_hi.get_surface_override_material(0) as ShaderMaterial
+	var cloth_override := cloth_hi.get_surface_override_material(0) as ShaderMaterial
+	var iris_override := body_hi.get_surface_override_material(4) as ShaderMaterial
+	var eye_shadow_override := body_hi.get_surface_override_material(3) as ShaderMaterial
+	var authored_hair := hair_hi.mesh.surface_get_material(0) as ShaderMaterial
+	var authored_hair_color: Variant = authored_hair.get_shader_parameter("albedo_color")
+	var eye_shadow_color: Variant = eye_shadow_override.get_shader_parameter("albedo_color")
+	var initial_ids := _capture_character_material_ids(visuals)
+	_check(body_override != null and hair_override != null and cloth_override != null and iris_override != null and eye_shadow_override != null, "cached overrides exist for body skin, hair, cloth, iris and eye shadow")
+	_check((body_override.get_shader_parameter("albedo_color") as Color).is_equal_approx(Color.WHITE) and (hair_override.get_shader_parameter("albedo_color") as Color).is_equal_approx(Color.WHITE), "default tints are neutral white on opaque skin and hair overrides")
+	var skin_tint := Color(0.86, 0.68, 0.60, 1.0)
+	var hair_tint := Color(0.72, 0.48, 0.90, 1.0)
+	var eye_tint := Color(0.45, 0.75, 0.95, 1.0)
+	_expect(app.SetColor(&"skin", skin_tint), CharacterCommandResult.Status.ACCEPTED, &"color_set", "skin tint applies through MaterialManager")
+	_expect(app.SetColor(&"hair", hair_tint), CharacterCommandResult.Status.ACCEPTED, &"color_set", "hair tint applies through MaterialManager")
+	_expect(app.SetColor(&"eyes", eye_tint), CharacterCommandResult.Status.ACCEPTED, &"color_set", "eye tint applies to opaque iris through MaterialManager")
+	_check(body_hi.get_surface_override_material(0) == body_override and (body_override.get_shader_parameter("albedo_color") as Color).is_equal_approx(Color(skin_tint.r, skin_tint.g, skin_tint.b, 1.0)), "skin tint updates cached no-ALPHA override in place")
+	_check(hair_hi.get_surface_override_material(0) == hair_override and (hair_override.get_shader_parameter("albedo_color") as Color).is_equal_approx(Color(hair_tint.r, hair_tint.g, hair_tint.b, 1.0)), "hair tint updates cached no-ALPHA override in place")
+	_check(body_hi.get_surface_override_material(4) == iris_override and (iris_override.get_shader_parameter("albedo_color") as Color).is_equal_approx(Color(eye_tint.r, eye_tint.g, eye_tint.b, 1.0)), "iris tint updates opaque iris override")
+	_check(cloth_hi.get_surface_override_material(0) == cloth_override and body_hi.get_surface_override_material(3) == eye_shadow_override, "tinting does not replace cloth or transparent eye materials")
+	_check(authored_hair.get_shader_parameter("albedo_color") == authored_hair_color and eye_shadow_override.get_shader_parameter("albedo_color") == eye_shadow_color, "authored hair and transparent eye parameters are untouched by opaque tints")
+	_check(_material_ids_equal(initial_ids, _capture_character_material_ids(visuals)), "tinting reuses all 41 cached material instances (no per-change duplication)")
+
+	# Rendering fix survives movement, animation, camera orbit/zoom and customization.
+	_expect(app.ResetAppearance(), CharacterCommandResult.Status.ACCEPTED, &"state_valid", "reset appearance before stability run")
+	await _guard_frames(1)
+	_reset_player()
+	_expect(player.Move(Vector3(0, 0, 1), 1.6), CharacterCommandResult.Status.ACCEPTED, &"move", "movement starts for render stability check")
+	await _wait_physics(5)
+	_expect(cam.Orbit(Vector2(35.0, 4.0)), CharacterCommandResult.Status.ACCEPTED, &"orbited", "camera orbit side view during render stability check")
+	_expect(cam.Orbit(Vector2(90.0, -32.0)), CharacterCommandResult.Status.ACCEPTED, &"orbited", "camera lowered view during render stability check")
+	_expect(cam.Orbit(Vector2(55.0, 28.0)), CharacterCommandResult.Status.ACCEPTED, &"orbited", "camera elevated view during render stability check")
+	_expect(cam.Zoom(-0.4), CharacterCommandResult.Status.ACCEPTED, &"distance_set", "camera zoom during render stability check")
+	_expect(app.SetBodyParameter(&"height", 1.04), CharacterCommandResult.Status.ACCEPTED, &"parameter_set", "body customization during render stability check")
+	_expect(app.SetBodyParameter(&"morph:Mounth_Smile", 0.6), CharacterCommandResult.Status.ACCEPTED, &"morph_set", "facial morph customization during render stability check")
+	_expect(app.SetColor(&"hair", hair_tint), CharacterCommandResult.Status.ACCEPTED, &"color_set", "hair tint during render stability check")
+	await _wait_physics(3)
+	await _guard_frames(2)
+	player.Stop()
+	_check(_material_ids_equal(initial_ids, _capture_character_material_ids(visuals)), "all 41 render-fix material instances survive movement, camera views and customization")
+	var audit_after := manager.get_render_audit()
+	_check(int(audit_after.get("opaque_alpha_writers", -1)) == 0 and int(audit_after.get("transparent_alpha_writers", -1)) == 4 and int(audit_after.get("outline_next_passes", 0)) == 31 and int(audit_after.get("surfaces", 0)) == 41, "render audit invariants hold after runtime movement/customization")
+	var loco := player.get_locomotion()
+	_check(loco != null and loco.get_current_animation() != &"", "locomotion animation still active after render stability run")
+	for skeleton in rig.get_skeletons():
+		_check(skeleton.get_bone_count() == 141, "skeleton bone count remains 141 after movement/camera/customization")
+	_check(rig.get_face_animator() != null and rig.get_face_animator().get_morph_shapes().size() == 34, "all 34 facial morphs remain available after render changes")
+	_reset_player(true)
+	cam.ResetCamera()
+	await _wait_process(1)
+	await _guard_frames(2)
 	_section_done()
 
 
@@ -1535,7 +1757,9 @@ func _test_appearance() -> void:
 	_check(app.get_color(&"hair").is_equal_approx(Color(2.0, 0.0, 0.5, 1.0)) and is_equal_approx(float(clamped_tint.context.get("color", Color.BLACK).a), 1.0), "clamped tint applied [0,2] with alpha 1")
 	_expect(app.SetColor(&"hair", Color.WHITE), CharacterCommandResult.Status.ACCEPTED, &"color_set", "neutral hair tint accepted")
 	_check(app.get_material_override_count(&"hair") == 0, "neutral tint clears hair override count")
-	_check(hair_high.get_surface_override_material(0) == null, "neutral tint removes surface override material")
+	var neutral_hair_override := hair_high.get_surface_override_material(0) as ShaderMaterial if hair_high != null else null
+	_check(neutral_hair_override != null and neutral_hair_override.get_meta(&"render_fix", &"") == &"opaque_cell" and neutral_hair_override.get_shader_parameter("albedo_color") != null and (neutral_hair_override.get_shader_parameter("albedo_color") as Color).is_equal_approx(Color.WHITE), "neutral tint keeps no-ALPHA render variant and resets tint to white")
+	_check(hair_high != null and hair_high.mesh != null and hair_high.mesh.surface_get_material(0).resource_path == "res://assets/Rosalie_Blackwood/materials/Hair_Material.tres", "neutral tint leaves authored hair material untouched")
 	_expect(app.SetColor(&"eyes", Color.WHITE), CharacterCommandResult.Status.ACCEPTED, &"color_set", "eyes tint reset")
 	_expect(app.SetColor(&"skin", Color.WHITE), CharacterCommandResult.Status.ACCEPTED, &"color_set", "skin tint reset")
 	_check(app.get_material_override_count(&"eyes") == 0 and app.get_material_override_count(&"skin") == 0, "all neutral tints clear override counts")
@@ -1704,6 +1928,253 @@ func _test_appearance() -> void:
 			DirAccess.remove_absolute(ProjectSettings.globalize_path(path_to_remove))
 	app.ResetAppearance()
 	await _guard_frames(2)
+	_section_done()
+
+
+func _test_visibility_controls() -> void:
+	_section("Model & Clothing visibility, surface concealment, accessories and persistence")
+	await _reset_player(true)
+	perf.SetAccessoriesVisible(true)
+	await _wait_process(1)
+	var visuals := rig.get_visuals()
+	var manager := rig.get_material_manager()
+	var vis := app.get_visibility_manager()
+	var body_hi := visuals.find_child("Body_Highpoly", true, false) as MeshInstance3D
+	var body_lo := visuals.find_child("Body_Lowpoly", true, false) as MeshInstance3D
+	var hair_hi := visuals.find_child("Hair_Highpoly", true, false) as MeshInstance3D
+	var hair_lo := visuals.find_child("Hair_Lowpoly", true, false) as MeshInstance3D
+	var cape_hi := visuals.find_child("Cloth_Highpoly_005", true, false) as MeshInstance3D
+	var cape_lo := visuals.find_child("Cloth_Lowpoly_012", true, false) as MeshInstance3D
+	if not _check(vis != null and manager != null and body_hi != null and body_lo != null and hair_hi != null and hair_lo != null and cape_hi != null and cape_lo != null, "visibility managers and authored target nodes resolve"):
+		_section_done()
+		return
+	var primary := rig.get_primary_skeleton()
+	var face := rig.get_face_animator()
+	var loco := player.get_locomotion()
+	var initial_ids := _capture_character_material_ids(visuals)
+	_check(initial_ids.size() == 41, "41 managed material overrides cached before visibility tests")
+	var all_ids := vis.get_ordered_ids()
+	var leaf_ids := vis.get_leaf_ids()
+	_check(all_ids.size() == 30 and leaf_ids.size() == 21, "visibility model exposes 30 hierarchy rows and 21 leaf parts")
+	_check(vis.is_group(&"character") and vis.is_group(&"body") and vis.is_group(&"face") and vis.is_group(&"eyes") and vis.is_group(&"clothing") and vis.is_group(&"upper_clothing") and vis.is_group(&"lower_clothing") and vis.is_group(&"footwear") and vis.is_group(&"accessories"), "all 9 human-readable visibility groups exist")
+	var labels_ok := true
+	var hierarchy_issues: Array[String] = []
+	for id in all_ids:
+		var label := vis.get_label(id)
+		if label.is_empty() or label.begins_with("Cloth_") or label.begins_with("Body_"):
+			labels_ok = false
+		var def := vis.get_item_definition(id)
+		if String(def.get("description", "")).is_empty():
+			hierarchy_issues.append("%s missing description" % String(id))
+		if vis.is_group(id) and vis.get_descendant_leaves(id).is_empty():
+			hierarchy_issues.append("%s has no leaves" % String(id))
+		if vis.is_leaf(id):
+			var kind := String(def.get("kind", ""))
+			if kind == "surface":
+				var targets: Dictionary = def.get("targets", {})
+				for mesh_name in targets:
+					var target := visuals.find_child(String(mesh_name), true, false) as MeshInstance3D
+					if target == null or target.mesh == null:
+						hierarchy_issues.append("%s missing surface mesh %s" % [String(id), String(mesh_name)])
+						continue
+					for surface_index in targets[mesh_name]:
+						if int(surface_index) < 0 or int(surface_index) >= target.mesh.get_surface_count():
+							hierarchy_issues.append("%s invalid surface %s[%s]" % [String(id), String(mesh_name), str(surface_index)])
+			elif kind == "mesh":
+				for node_name in (def.get("target_nodes", []) as Array):
+					if visuals.find_child(String(node_name), true, false) == null:
+						hierarchy_issues.append("%s missing mesh %s" % [String(id), String(node_name)])
+	_check(labels_ok, "all visibility labels are human-readable (no raw Cloth_/Body_ names)")
+	_check(hierarchy_issues.is_empty(), "every visibility leaf resolves to real authored targets (%s)" % ", ".join(hierarchy_issues.slice(0, 4)))
+	_check(vis.get_summary().get("clothing_items", 0) == 13 and vis.get_summary().get("leaves", 0) == 21, "visibility summary reports 13 clothing pieces and 21 parts")
+	var default_equipped_upper := app.get_equipped(&"upper_clothing")
+	var default_bones := primary.get_bone_count()
+
+	# Individual clothing visibility (paired high/low meshes) is separate from equipment.
+	var cape_wrap_before := visuals.find_child("Cloth_Highpoly_001", true, false) as MeshInstance3D
+	var cape_result := app.SetItemVisible(&"upper_cape", false)
+	_expect(cape_result, CharacterCommandResult.Status.ACCEPTED, &"visibility_changed", "hiding Back cape accepts and emits visibility_changed")
+	_check(int(cape_result.context.get("leaves_changed", 0)) == 1, "individual cape toggle changes exactly one leaf")
+	_check(not cape_hi.visible and not cape_lo.visible, "hiding Back cape hides both paired high/low clothing meshes")
+	_check(cape_hi.is_inside_tree() and cape_lo.is_inside_tree() and cape_hi.get_parent() != null, "hidden clothing nodes stay in the scene tree with rig bindings")
+	_check(cape_wrap_before != null and cape_wrap_before.visible, "other clothing pieces remain visible")
+	_check(app.get_equipped(&"upper_clothing") == default_equipped_upper, "hiding clothing does not unequip or alter equipment state")
+	_check(app.get_visibility_group_state(&"upper_clothing") == "mixed" and app.get_visibility_group_state(&"clothing") == "mixed" and app.get_visibility_group_state(&"character") == "mixed", "ancestor groups report mixed state after hiding one garment")
+	_check(int(app.get_visibility_summary().get("hidden_leaves", -1)) == 1 and int(app.get_visibility_summary().get("mixed_groups", -1)) == 3, "visibility summary counts one hidden leaf and three mixed groups")
+	var cape_material := cape_hi.get_active_material(0) as ShaderMaterial
+	_check(cape_material != null and cape_material.get_meta(&"render_fix", &"") == &"double_sided_cloth", "hidden cape keeps its culled-fixed opaque cloth material intact")
+	_expect(app.SetItemVisible(&"upper_cape", false), CharacterCommandResult.Status.ACCEPTED, &"visibility_unchanged", "repeating hidden state reports visibility_unchanged")
+	_expect(app.SetItemVisible(&"upper_clothing", false), CharacterCommandResult.Status.ACCEPTED, &"visibility_changed", "hiding Upper clothing group applies to its leaves")
+	_check(vis.get_group_state_name(&"upper_clothing") == "off" and not vis.is_item_visible(&"upper_jacket") and not vis.is_item_visible(&"upper_cape"), "group hide turns off every upper garment")
+	_check(vis.is_item_visible(&"lower_front_skirt") and vis.is_item_visible(&"footwear_boots"), "hiding upper clothing leaves lower garments visible")
+	_expect(app.RestoreVisibilityDefaults(), CharacterCommandResult.Status.ACCEPTED, &"visibility_restored", "Restore Visibility resets all hidden pieces")
+	_check(app.is_item_visible(&"upper_cape") and cape_hi.visible and cape_lo.visible, "restored cape is visible on both LODs")
+	_expect(app.RestoreVisibilityDefaults(), CharacterCommandResult.Status.ACCEPTED, &"visibility_unchanged", "restoring defaults again reports visibility_unchanged")
+
+	# Shared-mesh body/eye surfaces use reversible discard overrides and keep morphology.
+	var eye_refs: Array[Material] = []
+	for surface_index in [3, 4, 5]:
+		eye_refs.append(body_hi.get_surface_override_material(surface_index))
+	var skin_ref := body_hi.get_surface_override_material(0)
+	_expect(app.SetItemVisible(&"eyes", false), CharacterCommandResult.Status.ACCEPTED, &"visibility_changed", "hiding Eyes group accepts")
+	var eyes_hidden_ok := true
+	for surface_index in [3, 4, 5]:
+		var hi_mat := body_hi.get_surface_override_material(surface_index) as ShaderMaterial
+		var lo_mat := body_lo.get_surface_override_material(surface_index) as ShaderMaterial
+		if hi_mat == null or hi_mat.get_meta(&"render_fix", &"") != &"surface_discard" or not manager.is_surface_hidden(body_hi, surface_index):
+			eyes_hidden_ok = false
+		if lo_mat == null or lo_mat.get_meta(&"render_fix", &"") != &"surface_discard" or not manager.is_surface_hidden(body_lo, surface_index):
+			eyes_hidden_ok = false
+		if hi_mat != null and (hi_mat.shader == null or _shader_has_alpha_write(hi_mat.shader) or not hi_mat.shader.code.contains("discard")):
+			eyes_hidden_ok = false
+	_check(eyes_hidden_ok, "hiding Eyes discards eye shadow, iris and highlight surfaces on both body LODs")
+	_check(int(manager.get_hidden_surface_count()) == 6 and int(manager.get_render_audit().get("concealed_surfaces", 0)) == 6, "hidden surface count reports 6 concealed surfaces")
+	_check(not manager.is_surface_hidden(body_hi, 0) and body_hi.get_surface_override_material(0) == skin_ref, "other body surfaces remain drawn with cached overrides")
+	_check(body_hi.mesh.get_surface_count() == 7 and body_hi.mesh.get_blend_shape_count() == 34 and primary.get_bone_count() == default_bones, "hiding eyes does not delete surfaces, blend shapes or skeleton bones")
+	_check(loco != null and loco.get_current_animation() != &"", "animation keeps running while shared body surfaces are concealed")
+	var audit_eyes_hidden := manager.get_render_audit()
+	_check(int(audit_eyes_hidden.get("surfaces", 0)) == 41 and int(audit_eyes_hidden.get("opaque_alpha_writers", -1)) == 0 and int(audit_eyes_hidden.get("transparent_alpha_writers", -1)) == 4 and int(audit_eyes_hidden.get("outline_next_passes", 0)) == 31, "render audit classification and outlines unchanged while concealing surfaces")
+	_check(app.get_visibility_group_state(&"eyes") == "off" and app.get_visibility_group_state(&"body") == "mixed" and app.get_visibility_group_state(&"character") == "mixed", "eyes off makes body and character groups mixed")
+	_expect(app.SetItemVisible(&"eyes", true), CharacterCommandResult.Status.ACCEPTED, &"visibility_changed", "showing Eyes restores surfaces")
+	var eyes_restored_ok := true
+	for surface_index in [3, 4, 5]:
+		if body_hi.get_surface_override_material(surface_index) != eye_refs[surface_index - 3]:
+			eyes_restored_ok = false
+		if manager.is_surface_hidden(body_hi, surface_index) or manager.is_surface_hidden(body_lo, surface_index):
+			eyes_restored_ok = false
+	_check(eyes_restored_ok and int(manager.get_hidden_surface_count()) == 0, "showing Eyes restores original cached transparent/opaque overrides exactly")
+	var transparent_restored := body_hi.get_surface_override_material(3) as ShaderMaterial
+	var glare_restored := body_hi.get_surface_override_material(5) as ShaderMaterial
+	_check(transparent_restored != null and transparent_restored.get_meta(&"render_fix", &"") == &"transparent_eye" and transparent_restored.shader != null and transparent_restored.shader.resource_path == CharacterMaterialManager.TRANSPARENT_CELL_SHADER_PATH and _shader_has_alpha_write(transparent_restored.shader), "restored eye shadow still uses the transparent ALPHA-writing variant")
+	_check(glare_restored != null and glare_restored.get_meta(&"render_fix", &"") == &"transparent_eye" and _shader_has_alpha_write(glare_restored.shader), "restored eye highlights still use the transparent ALPHA-writing variant")
+
+	# Hair mesh visibility.
+	_expect(app.SetItemVisible(&"hair", false), CharacterCommandResult.Status.ACCEPTED, &"visibility_changed", "hiding Hair accepts")
+	_check(not hair_hi.visible and not hair_lo.visible and hair_hi.is_inside_tree() and hair_lo.is_inside_tree(), "Hair hides both LOD meshes without deleting nodes")
+	_check(primary.get_bone_count() == default_bones and primary.get_node_or_null("Hair_Highpoly") == hair_hi, "skeleton and hair node bindings stay intact while hair is hidden")
+	_expect(app.SetItemVisible(&"hair", true), CharacterCommandResult.Status.ACCEPTED, &"visibility_changed", "showing Hair accepts")
+	_check(hair_hi.visible and hair_lo.visible, "both hair meshes show again")
+
+	# Show All / Hide All covers every leaf, cloth node, hair, body surface and accessory state.
+	_expect(app.SetAllVisible(false), CharacterCommandResult.Status.ACCEPTED, &"visibility_changed", "Hide All accepts")
+	_check(int(app.get_visibility_summary().get("hidden_leaves", -1)) == 21 and int(app.get_visibility_summary().get("visible_leaves", -1)) == 0, "Hide All hides all 21 leaves")
+	var all_cloth_hidden := true
+	for clothing_def in vis.get_ordered_ids():
+		if String(vis.get_item_definition(clothing_def).get("kind", "")) != "mesh" or String(clothing_def) == "hair":
+			continue
+		for node_name in (vis.get_item_definition(clothing_def).get("target_nodes", []) as Array):
+			var mesh_node := visuals.find_child(String(node_name), true, false) as MeshInstance3D
+			if mesh_node == null or mesh_node.visible:
+				all_cloth_hidden = false
+	_check(all_cloth_hidden, "Hide All hides all 26 paired clothing meshes")
+	_check(not hair_hi.visible and not hair_lo.visible and int(manager.get_hidden_surface_count()) == 13, "Hide All hides hair and all 13 body/face/eye surfaces (7 high, 6 low)")
+	_check(int(app.get_visibility_summary().get("mixed_groups", -1)) == 0 and vis.get_group_state_name(&"character") == "off", "Hide All leaves no mixed groups")
+	_check(primary.get_bone_count() == default_bones and face != null and face.get_morph_shapes().size() == 34 and loco != null and loco.get_current_animation() != &"", "Hide All preserves skeleton, morphs and animation")
+	_expect(app.SetAllVisible(true), CharacterCommandResult.Status.ACCEPTED, &"visibility_changed", "Show All accepts")
+	_check(int(app.get_visibility_summary().get("hidden_leaves", -1)) == 0 and int(manager.get_hidden_surface_count()) == 0 and hair_hi.visible and cape_hi.visible, "Show All restores all meshes and concealed surfaces")
+	_check(_material_ids_equal(initial_ids, _capture_character_material_ids(visuals)), "Show All restores all original cached material overrides")
+	# Accessories: appearance visibility AND PerformanceManager global gate.
+	app.ResetAppearance()
+	perf.SetAccessoriesVisible(true)
+	_expect(app.SetItemVisible(&"accessory_ribbon", false), CharacterCommandResult.Status.ACCEPTED, &"visibility_changed", "hiding equipped-ribbon choice accepts even before equipping")
+	_expect(app.Equip(&"accessory", &"test_ribbon_crimson"), CharacterCommandResult.Status.ACCEPTED, &"equipped", "equipping crimson ribbon while its visibility is hidden succeeds")
+	_check(app.get_accessory_meshes().size() == 10 and app.get_equipped(&"accessory") == &"test_ribbon_crimson", "equipped ribbon is still built (equipment separate from visibility)")
+	var accessory_all_hidden := true
+	for mesh in app.get_accessory_meshes():
+		if mesh.visible:
+			accessory_all_hidden = false
+	_check(accessory_all_hidden, "newly equipped ribbon obeys saved appearance visibility")
+	perf.SetAccessoriesVisible(true)
+	_check(not (app.get_accessory_meshes()[0] as MeshInstance3D).visible, "PerformanceManager show-accessories cannot override appearance-hidden ribbon")
+	_expect(app.SetItemVisible(&"accessory_ribbon", true), CharacterCommandResult.Status.ACCEPTED, &"visibility_changed", "showing ribbon visibility accepts")
+	_check(app.get_accessory_meshes().size() == 10 and (app.get_accessory_meshes()[0] as MeshInstance3D).visible and app.get_equipped(&"accessory") == &"test_ribbon_crimson", "showing ribbon makes all 10 meshes visible without changing equipment")
+	perf.SetAccessoriesVisible(false)
+	var perf_hidden_ok := true
+	for mesh in app.get_accessory_meshes():
+		if mesh.visible:
+			perf_hidden_ok = false
+	_check(perf_hidden_ok, "PerformanceManager global accessory gate hides appearance-visible ribbon")
+	perf.SetAccessoriesVisible(true)
+	_check((app.get_accessory_meshes()[0] as MeshInstance3D).visible, "PerformanceManager gate restores appearance-visible ribbon")
+
+	# Transactional validation and backward-compatible optional visibility schema.
+	app.ResetAppearance()
+	await _guard_frames(1)
+	var before_state := JSON.stringify(app.get_state())
+	_expect(app.SetAppearance({"schema_version": 1, "visibility": ["bad"]}), CharacterCommandResult.Status.BLOCKED, &"invalid_visibility", "non-dictionary visibility rejected")
+	_expect(app.SetAppearance({"schema_version": 1, "visibility": {"not_a_real_part": false}}), CharacterCommandResult.Status.BLOCKED, &"unknown_visibility_item", "unknown visibility item rejected")
+	_expect(app.SetAppearance({"schema_version": 1, "visibility": {"upper_clothing": false}}), CharacterCommandResult.Status.BLOCKED, &"unknown_visibility_item", "group key in saved visibility rejected (only leaf booleans persist)")
+	_expect(app.SetAppearance({"schema_version": 1, "visibility": {"upper_cape": "no"}}), CharacterCommandResult.Status.BLOCKED, &"invalid_visibility", "non-boolean visibility value rejected")
+	_check(JSON.stringify(app.get_state()) == before_state and app.is_item_visible(&"upper_cape"), "rejected visibility states are transactional and leave current state untouched")
+	var minimal_visibility := app.SetAppearance({"schema_version": 1, "visibility": {"upper_cape": false}})
+	_expect(minimal_visibility, CharacterCommandResult.Status.ACCEPTED, &"state_valid", "schema v1 state with only optional visibility fields loads")
+	_check(not app.is_item_visible(&"upper_cape") and cape_hi.visible == false and app.is_item_visible(&"upper_chest_wrap"), "partial visibility dictionary hides named leaf and defaults other leaves to visible")
+	app.ResetAppearance()
+
+	# Data-only save/load including visibility, colours, equipment and accessory visibility.
+	var temp_vis_path := "user://test_foundation_visibility.json"
+	if FileAccess.file_exists(temp_vis_path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(temp_vis_path))
+	app.ResetAppearance()
+	perf.SetAccessoriesVisible(true)
+	_expect(app.SetItemVisible(&"upper_cape", false), CharacterCommandResult.Status.ACCEPTED, &"visibility_changed", "hide cape before save")
+	_expect(app.SetItemVisible(&"eye_highlights", false), CharacterCommandResult.Status.ACCEPTED, &"visibility_changed", "hide eye highlights before save")
+	_expect(app.SetItemVisible(&"hair", false), CharacterCommandResult.Status.ACCEPTED, &"visibility_changed", "hide hair before save")
+	_expect(app.SetItemVisible(&"accessory_ribbon", false), CharacterCommandResult.Status.ACCEPTED, &"visibility_changed", "hide accessory visibility before save")
+	_expect(app.Equip(&"accessory", &"test_ribbon_azure"), CharacterCommandResult.Status.ACCEPTED, &"equipped", "equip azure ribbon before save")
+	_expect(app.SetColor(&"hair", Color(0.70, 0.45, 0.90)), CharacterCommandResult.Status.ACCEPTED, &"color_set", "tint hair before save")
+	_expect(app.Save(temp_vis_path), CharacterCommandResult.Status.ACCEPTED, &"saved", "Save writes appearance including visibility to temp data-only JSON")
+	var saved_text := FileAccess.get_file_as_string(temp_vis_path)
+	var parsed: Variant = JSON.parse_string(saved_text)
+	_check(parsed is Dictionary and int((parsed as Dictionary).get("schema_version", 0)) == 1, "saved visibility JSON stays schema version 1")
+	var saved_vis: Dictionary = (parsed as Dictionary).get("visibility", {}) if parsed is Dictionary else {}
+	_check(saved_vis.get("upper_cape", true) == false and saved_vis.get("eye_highlights", true) == false and saved_vis.get("hair", true) == false and saved_vis.get("accessory_ribbon", true) == false and saved_vis.get("upper_jacket", false) == true, "saved visibility records individual booleans and visible defaults")
+	app.ResetAppearance()
+	_check(app.is_item_visible(&"upper_cape") and app.is_item_visible(&"eye_highlights") and app.is_item_visible(&"hair") and cape_hi.visible and hair_hi.visible and body_hi.get_surface_override_material(5) == eye_refs[2], "reset restores appearance and all visibility after saving")
+	_expect(app.Load(temp_vis_path), CharacterCommandResult.Status.ACCEPTED, &"loaded", "Load restores saved appearance with visibility")
+	_check(not app.is_item_visible(&"upper_cape") and not cape_hi.visible and not cape_lo.visible, "load restores hidden clothing mesh")
+	_check(not app.is_item_visible(&"eye_highlights") and manager.is_surface_hidden(body_hi, 5) and not manager.is_surface_hidden(body_hi, 3), "load restores individual surface concealment only for eye highlights")
+	_check(not app.is_item_visible(&"hair") and not hair_hi.visible, "load restores hidden hair mesh")
+	_check(app.get_equipped(&"accessory") == &"test_ribbon_azure" and app.get_accessory_meshes().size() == 10, "load restores equipped accessory")
+	var loaded_accessory_hidden := true
+	for mesh in app.get_accessory_meshes():
+		if mesh.visible:
+			loaded_accessory_hidden = false
+	_check(loaded_accessory_hidden and not app.is_item_visible(&"accessory_ribbon"), "load applies saved accessory visibility on rebuild")
+	_check(app.get_color(&"hair").is_equal_approx(Color(0.70, 0.45, 0.90)) and primary.get_bone_count() == default_bones and face.get_morph_shapes().size() == 34, "load preserves colour, skeleton and facial morphs alongside visibility")
+	app.ResetAppearance()
+	await _guard_frames(1)
+	if FileAccess.file_exists(temp_vis_path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(temp_vis_path))
+
+	# Startup/restart restore from the default save, invalid-save fallback and missing-save defaults.
+	_restore_default_save()
+	app.ResetAppearance()
+	_expect(app.SetItemVisible(&"upper_cape", false), CharacterCommandResult.Status.ACCEPTED, &"visibility_changed", "hide cape before default-save restart check")
+	_expect(app.Save(), CharacterCommandResult.Status.ACCEPTED, &"saved", "default save writes visibility for restart")
+	app.ResetAppearance()
+	_check(app.is_item_visible(&"upper_cape"), "memory reset before simulated restart shows cape again")
+	var startup_loaded := app.LoadStartupSave()
+	_expect(startup_loaded, CharacterCommandResult.Status.ACCEPTED, &"loaded", "boot-time LoadStartupSave restores default save")
+	_check(app.get_startup_save_status() == "loaded" and not app.is_item_visible(&"upper_cape") and not cape_hi.visible, "startup restore recovers hidden visibility from default save")
+	app.ResetAppearance()
+	var bad_default := FileAccess.open(AppearanceManager.DEFAULT_SAVE_PATH, FileAccess.WRITE)
+	if bad_default != null:
+		bad_default.store_string("{ this is not valid json")
+		bad_default.close()
+	var invalid_startup := app.LoadStartupSave()
+	_expect(invalid_startup, CharacterCommandResult.Status.BLOCKED, &"invalid_save", "malformed default save rejected safely on startup")
+	_check(app.get_startup_save_status() == "invalid_save" and app.is_item_visible(&"character") and app.get_visibility_summary().get("hidden_leaves", -1) == 0, "invalid startup save leaves current/default appearance intact")
+	_restore_default_save()
+	if FileAccess.file_exists(AppearanceManager.DEFAULT_SAVE_PATH):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(AppearanceManager.DEFAULT_SAVE_PATH))
+	var missing_startup := app.LoadStartupSave()
+	_expect(missing_startup, CharacterCommandResult.Status.ACCEPTED, &"no_save", "missing default save reports no_save instead of failing")
+	_check(app.get_startup_save_status() == "defaults" and app.is_item_visible(&"character"), "missing startup save falls back to default visibility")
+	_restore_default_save()
+	app.ResetAppearance()
+	perf.SetAccessoriesVisible(true)
+	await _guard_frames(1)
 	_section_done()
 
 
@@ -1882,9 +2353,9 @@ func _test_ui_and_debug() -> void:
 	var panel := ui.get_panel()
 	var show_button := _ui_find("ButtonShowUI") as Button
 	_check(ui_root != null and top_bar != null and panel != null and show_button != null, "UI root, top bar, main panel and show button exist")
-	var expected_tabs: Array[StringName] = [&"movement", &"camera", &"body_pose", &"customize", &"graphics", &"diagnostics"]
-	_check(Array(CharacterPlaygroundUI.TAB_IDS) == Array(expected_tabs), "UI exposes the six mobile-first categories in order")
-	for expected_pair in [[&"movement", "Movement"], [&"camera", "Camera"], [&"body_pose", "Body & Pose"], [&"customize", "Customize"], [&"graphics", "Graphics"], [&"diagnostics", "Diagnostics"]]:
+	var expected_tabs: Array[StringName] = [&"movement", &"camera", &"body_pose", &"customize", &"model", &"graphics", &"diagnostics"]
+	_check(Array(CharacterPlaygroundUI.TAB_IDS) == Array(expected_tabs), "UI exposes the seven mobile-first categories including Model & Clothing in order")
+	for expected_pair in [[&"movement", "Movement"], [&"camera", "Camera"], [&"body_pose", "Body & Pose"], [&"customize", "Customize"], [&"model", "Model"], [&"graphics", "Graphics"], [&"diagnostics", "Diagnostics"]]:
 		var category_button := _ui_find("Tab_%s" % String(expected_pair[0])) as Button
 		_check(category_button != null and category_button.text == String(expected_pair[1]), "category tab '%s' uses understandable label '%s'" % [String(expected_pair[0]), String(expected_pair[1])])
 	var safe_de_reset := _ui_find("ButtonSafeReset") as Button
@@ -1901,6 +2372,7 @@ func _test_ui_and_debug() -> void:
 		&"camera": "CameraStatus",
 		&"body_pose": "PoseSummary",
 		&"customize": "CustomizeSummary",
+		&"model": "VisibilitySummary",
 		&"graphics": "PerformanceDesc",
 		&"diagnostics": "DebugStatus",
 	}
@@ -2184,6 +2656,7 @@ func _test_ui_and_debug() -> void:
 	if hair_picker != null:
 		hair_picker.color = test_hair
 		hair_picker.color_changed.emit(test_hair)
+	_expect(app.SetItemVisible(&"lower_hip_pouch", false), CharacterCommandResult.Status.ACCEPTED, &"visibility_changed", "hide a clothing item before UI save")
 	_press_ui("ButtonSaveAppearance", "Save JSON")
 	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"saved", "Save JSON writes data-only appearance save")
 	var default_save_exists := FileAccess.file_exists(AppearanceManager.DEFAULT_SAVE_PATH)
@@ -2193,13 +2666,17 @@ func _test_ui_and_debug() -> void:
 		var parsed: Variant = JSON.parse_string(saved_text)
 		_check(parsed is Dictionary and (parsed as Dictionary).get("equipment", {}).get("accessory", "") == "test_ribbon_azure", "UI save file records equipped accessory")
 		_check(parsed is Dictionary and is_equal_approx(float((parsed as Dictionary).get("parameters", {}).get("height", 0.0)), 1.10), "UI save file records body height")
+		_check(parsed is Dictionary and (parsed as Dictionary).get("visibility", {}).get("lower_hip_pouch", true) == false, "UI save file records individual visibility booleans")
 	_press_ui("ButtonAppearanceReset", "reset before UI load")
-	_check(app.get_equipped(&"accessory") == &"none" and is_equal_approx(float(app.get_body_parameters()["height"]), 1.0), "appearance reset before UI load")
+	_check(app.get_equipped(&"accessory") == &"none" and is_equal_approx(float(app.get_body_parameters()["height"]), 1.0) and app.is_item_visible(&"lower_hip_pouch"), "appearance reset before UI load restores visibility")
 	_press_ui("ButtonLoadAppearance", "Load JSON")
 	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"loaded", "Load JSON restores saved appearance")
 	_check(app.get_equipped(&"accessory") == &"test_ribbon_azure" and app.get_accessory_meshes().size() == 10, "UI load restores accessory and rebuilds meshes")
 	_check(is_equal_approx(float(app.get_body_parameters()["height"]), 1.10), "UI load restores height")
 	_check(app.get_color(&"hair").is_equal_approx(test_hair) and app.get_material_override_count(&"hair") > 0, "UI load restores hair tint")
+	_check(not app.is_item_visible(&"lower_hip_pouch"), "UI load restores hidden clothing visibility")
+	var pouch_node := rig.get_visuals().find_child("Cloth_Highpoly_009", true, false) as MeshInstance3D
+	_check(pouch_node != null and not pouch_node.visible, "UI load applies saved visibility to clothing meshes")
 	_restore_default_save()
 	app.ResetAppearance()
 	await _guard_frames(1)
@@ -2350,7 +2827,7 @@ func _test_ui_and_debug() -> void:
 
 	# Phase 2: collapsible sections, panel collapse and 48dp touch targets.
 	_press_ui("Tab_body_pose", "body pose tab before section tests")
-	var required_sections := ["movement_actions", "movement_permissions", "movement_stations", "camera_presets", "camera_orbit", "pose_quick", "pose_joint", "pose_gaze", "pose_arms", "pose_feet", "customize_presets", "customize_outfit", "customize_colors", "customize_body", "customize_face", "customize_save", "customize_details", "graphics_detail", "graphics_options", "diagnostics_tools", "diagnostics_raw", "diagnostics_rejected", "diagnostics_notes"]
+	var required_sections := ["movement_actions", "movement_permissions", "movement_stations", "camera_presets", "camera_orbit", "pose_quick", "pose_joint", "pose_gaze", "pose_arms", "pose_feet", "customize_presets", "customize_outfit", "customize_colors", "customize_body", "customize_face", "customize_save", "customize_details", "visibility_actions", "visibility_tree", "visibility_notes", "graphics_detail", "graphics_options", "diagnostics_tools", "diagnostics_raw", "diagnostics_rejected", "diagnostics_notes"]
 	for section_id in required_sections:
 		_check(ui.get_section_ids().has(section_id), "UI has grouped section '%s'" % section_id)
 	_check(ui.is_section_expanded("pose_joint"), "pose joint section starts expanded")
@@ -2541,6 +3018,441 @@ func _test_ui_and_debug() -> void:
 	_section_done()
 
 
+func _push_touch_canceled(position: Vector2, index: int) -> void:
+	var ev := InputEventScreenTouch.new()
+	ev.position = position
+	ev.index = index
+	ev.pressed = false
+	ev.canceled = true
+	root.push_input(ev, true)
+
+
+func _ui_scroll_to(scroll: ScrollContainer, control: Control) -> void:
+	if scroll != null and control != null:
+		scroll.ensure_control_visible(control)
+	for i in 2:
+		await process_frame
+
+
+func _ui_tap_touch(position: Vector2, index: int) -> void:
+	_push_touch(position, index, true)
+	await _wait_process(1)
+	_push_touch(position, index, false)
+	await _wait_process(2)
+
+
+func _ui_drag_touch(from: Vector2, index: int, step: Vector2, count: int) -> void:
+	_push_touch(from, index, true)
+	await _wait_process(1)
+	var p := from
+	for i in count:
+		p += step
+		_push_drag(p, index, step)
+		await _wait_process(1)
+	_push_touch(p, index, false)
+	await _wait_process(1)
+
+
+func _test_mobile_panel_gestures() -> void:
+	_section("Mobile panel native scrolling, Model tab UI and multitouch gesture ownership")
+	await _reset_player(true)
+	perf.SetAccessoriesVisible(true)
+	playground.set_debug_overlay_enabled(false)
+	ui.call("_set_ui_visible", true)
+	ui.call("_set_panel_collapsed", false)
+	ui.call("_show_tab", &"model")
+	await _wait_process(3)
+	await _guard_frames(1)
+	var scroll := _ui_find("PanelScroll") as ScrollContainer
+	var content := _ui_find("PanelContent") as Control
+	var panel := ui.get_panel()
+	if not _check(scroll != null and content != null and panel != null, "panel ScrollContainer, content and panel resolve"):
+		_section_done()
+		return
+	_check(scroll.horizontal_scroll_mode == ScrollContainer.SCROLL_MODE_DISABLED and not scroll.get_h_scroll_bar().visible, "panel disables horizontal scrolling")
+	_check(ui.get_active_tab() == &"model" and scroll.mouse_filter == Control.MOUSE_FILTER_STOP, "Model & Clothing tab is active and scroll viewport owns touches")
+
+	# Audit all tabs for horizontal overflow, cramped minimum widths and clipped labels.
+	var min_width_issues: Array[String] = []
+	var horizontal_issues: Array[String] = []
+	var clipped_buttons: Array[String] = []
+	var reset_issues: Array[String] = []
+	for tab in CharacterPlaygroundUI.TAB_IDS:
+		ui.call("_show_tab", tab)
+		await _wait_process(2)
+		var min_width := content.get_combined_minimum_size().x
+		if min_width > 320.0:
+			min_width_issues.append("%s=%.0fpx" % [String(tab), min_width])
+		var scroll_rect := scroll.get_global_rect()
+		if content.get_global_rect().end.x > scroll_rect.end.x + 1.5:
+			horizontal_issues.append("%s content %.0f>%.0f" % [String(tab), content.get_global_rect().end.x, scroll_rect.end.x])
+		for node in content.find_children("*", "Control", true, false):
+			var ctrl := node as Control
+			if ctrl == null or not ctrl.is_visible_in_tree() or ctrl.size.x <= 1.0:
+				continue
+			if ctrl.get_global_rect().end.x > scroll_rect.end.x + 1.5:
+				horizontal_issues.append("%s %s" % [String(tab), String(ctrl.name)])
+		for node in content.find_children("*", "Button", true, false):
+			var button := node as Button
+			if button == null or not button.is_visible_in_tree() or button.text.is_empty() or button is OptionButton or button is ColorPickerButton:
+				continue
+			var font := button.get_theme_font("font")
+			var font_size := button.get_theme_font_size("font_size")
+			var text_w := font.get_string_size(button.text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
+			var style_min := button.get_theme_stylebox("normal").get_minimum_size().x
+			var need := text_w + style_min
+			if need > button.size.x + 1.0:
+				clipped_buttons.append("%s/%s '%s' %.0f>%.0f" % [String(tab), String(button.name), button.text, need, button.size.x])
+			if button.text == "Reset" and (button.size.x < need + 2.0 or button.custom_minimum_size.y < 48.0):
+				reset_issues.append("%s/%s %.0f>%.0f" % [String(tab), String(button.name), need, button.size.x])
+	_check(min_width_issues.is_empty(), "every tab content fits a 360px-wide phone drawer (min widths <=320px) (%s)" % ", ".join(min_width_issues))
+	_check(horizontal_issues.is_empty(), "no visible tab controls extend past the panel scroll viewport (%s)" % ", ".join(horizontal_issues.slice(0, 5)))
+	_check(clipped_buttons.is_empty(), "no button or checkbox labels are truncated across all seven tabs (%s)" % ", ".join(clipped_buttons.slice(0, 6)))
+	_check(reset_issues.is_empty(), "all Reset buttons fit their full label with 48px targets (%s)" % ", ".join(reset_issues))
+
+	var tab_flow := _ui_find("TabButtons") as GridContainer
+	var panel_width := panel.get_global_rect().size.x
+	var narrow_screen := Vector2(360.0, 640.0)
+	var narrow_layout := CharacterPlaygroundUI.compute_layout(narrow_screen, Rect2(Vector2.ZERO, narrow_screen), CharacterTouchControls.compute_layout(narrow_screen, Rect2(Vector2.ZERO, narrow_screen)))
+	var narrow_panel := narrow_layout.get("panel", Rect2()) as Rect2
+	var narrow_fits := narrow_panel.position.x >= 10.0 and narrow_panel.end.x <= narrow_screen.x - 10.0 and narrow_panel.size.x >= 300.0
+	_check(tab_flow != null and tab_flow.columns == (4 if panel_width >= 352.0 else 3) and narrow_fits, "tab grid uses 4 columns at panel width >=352px and 3 on narrower drawers, and a 360px computed drawer fits the safe width")
+	var tab_label_issues: Array[String] = []
+	for tab in CharacterPlaygroundUI.TAB_IDS:
+		var tab_button := _ui_find("Tab_%s" % String(tab)) as Button
+		if tab_button == null:
+			tab_label_issues.append("%s missing" % String(tab))
+			continue
+		var font := tab_button.get_theme_font("font")
+		var font_size := tab_button.get_theme_font_size("font_size")
+		var text_w := font.get_string_size(tab_button.text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
+		var compact_cell_width := (360.0 - 24.0 - 12.0) / 4.0
+		var horizontal_padding := tab_button.get_theme_stylebox("normal").get_minimum_size().x
+		if tab_button.custom_minimum_size.y < 48.0 or text_w + horizontal_padding > compact_cell_width:
+			tab_label_issues.append("%s w=%.0f" % [String(tab), text_w])
+	_check(tab_label_issues.is_empty(), "all seven tab labels (including Body & Pose/Diagnostics) fit a 360px drawer without clipping (%s)" % ", ".join(tab_label_issues))
+	var compact_counter := 0
+	ui.call("_set_compact_top_bar", true)
+	ui.call("_sync_inspection_ui")
+	await _wait_process(1)
+	var compact_buttons: Array[Button] = [_ui_find("ButtonInspect") as Button, _ui_find("ButtonSafeReset") as Button, _ui_find("ButtonHideUI") as Button, _ui_find("ButtonExpandPanel") as Button]
+	var compact_width_sum := 0.0
+	for compact_button in compact_buttons:
+		if compact_button == null:
+			continue
+		compact_counter += 1
+		var font := compact_button.get_theme_font("font")
+		var font_size := compact_button.get_theme_font_size("font_size")
+		var text_w := font.get_string_size(compact_button.text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
+		var style_min := compact_button.get_theme_stylebox("normal").get_minimum_size().x
+		_check(text_w + style_min <= compact_button.custom_minimum_size.x + 0.5, "compact top-bar button '%s' fits its label" % compact_button.text)
+		compact_width_sum += compact_button.custom_minimum_size.x
+	_check(compact_counter == 4 and compact_width_sum + 12.0 <= 280.0, "compact top bar fits 320px-wide screens including collapsed panel Menu button")
+	_check((_ui_find("ButtonSafeReset") as Button).text == "Reset" and (_ui_find("ButtonInspect") as Button).text == "Inspect", "compact top bar uses short untruncated Reset/Inspect labels")
+	ui.call("_set_compact_top_bar", false)
+	ui.call("_sync_inspection_ui")
+	await _wait_process(1)
+	_check((_ui_find("ButtonSafeReset") as Button).text == "Reset Character" and (_ui_find("ButtonInspect") as Button).text == "Inspect", "regular-width top bar restores Reset Character wording")
+
+	# Model & Clothing panel content, hierarchy checkboxes, mixed tri-state and actions.
+	ui.call("_show_tab", &"model")
+	await _wait_process(2)
+	scroll.scroll_vertical = 0
+	await _wait_process(1)
+	var vis_manager := app.get_visibility_manager()
+	var vis_summary := _ui_find("VisibilitySummary") as Label
+	_check(vis_summary != null and vis_summary.text.contains("Model & Clothing") and vis_summary.text.contains("21 of 21 parts shown") and vis_summary.text.contains("13 clothing pieces") and vis_summary.text.contains("Mixed groups: 0"), "Model & Clothing summary reports human-readable part and clothing counts")
+	var model_control_issues: Array[String] = []
+	for id in vis_manager.get_ordered_ids():
+		var check := _ui_find("Visibility_%s" % String(id)) as CheckBox
+		if check == null or check.text != vis_manager.get_label(String(id)) or check.custom_minimum_size.y < 48.0 or check.tooltip_text.is_empty() or not check.button_pressed:
+			model_control_issues.append(String(id))
+	_check(model_control_issues.is_empty(), "all 30 group/leaf visibility checkboxes exist, are labeled, checked, tooltipped and 48px tall (%s)" % ", ".join(model_control_issues))
+	for action_name in ["ButtonVisibilityShowAll", "ButtonVisibilityHideAll", "ButtonVisibilityRestoreDefaults"]:
+		_check(_ui_find(action_name) is Button, "Model & Clothing action '%s' exists" % action_name)
+	_check(ui.get_section_ids().has("visibility_actions") and ui.get_section_ids().has("visibility_tree") and ui.get_section_ids().has("visibility_notes"), "Model & Clothing panel has grouped action, tree and concealment-limitations sections")
+	_check(not ui.is_section_expanded("visibility_notes"), "concealment-limitations notes are available but collapsed by default")
+
+	# Tap on a visibility checkbox through synthetic ScreenTouch (custom panel input path).
+	var chk_character := _ui_find("Visibility_character") as CheckBox
+	await _ui_scroll_to(scroll, chk_character)
+	_check(scroll.get_global_rect().has_point(chk_character.get_global_rect().get_center()), "character visibility row is visible in the scroll viewport")
+	var player_pos_before := player.global_position
+	var yaw_before := cam.GetYawDegrees()
+	var dist_before := cam.GetTargetDistance()
+	await _ui_tap_touch(chk_character.get_global_rect().get_center(), 11)
+	_check(int(app.get_visibility_summary().get("hidden_leaves", -1)) == 21 and not app.is_item_visible(&"character") and not app.is_item_visible(&"upper_cape"), "custom touch tap on Character checkbox hides all 21 leaves")
+	_check(vis_summary.text.contains("0 of 21 parts shown") and vis_summary.text.contains("21 hidden"), "summary refreshes immediately after hiding all")
+	_check(player.global_position.distance_to(player_pos_before) < 0.02 and is_equal_approx(cam.GetYawDegrees(), yaw_before) and is_equal_approx(cam.GetTargetDistance(), dist_before), "tapping panel controls does not move character or rotate/zoom camera")
+	_check(touch.get_camera_touch_indices().is_empty() and not touch.is_joystick_active(), "panel touch never starts gameplay camera or joystick gestures")
+	var show_all_button := _ui_find("ButtonVisibilityShowAll") as Button
+	await _ui_scroll_to(scroll, show_all_button)
+	await _ui_tap_touch(show_all_button.get_global_rect().get_center(), 12)
+	_check(int(app.get_visibility_summary().get("hidden_leaves", -1)) == 0 and app.is_item_visible(&"upper_cape") and vis_summary.text.contains("21 of 21 parts shown"), "custom touch tap on Show All restores every part")
+	_check((chk_character.get_theme_icon(&"checked")) != null, "tri-state checkbox icons are generated")
+
+	# Mixed group state and checkbox tri-state icon behavior.
+	_expect(app.SetItemVisible(&"upper_cape", false), CharacterCommandResult.Status.ACCEPTED, &"visibility_changed", "hide cape for mixed tri-state UI check")
+	ui.call("_show_tab", &"model")
+	await _wait_process(2)
+	_check(ui.is_visibility_group_mixed(&"upper_clothing") and ui.is_visibility_control_mixed(&"upper_clothing") and vis_summary.text.contains("Mixed groups: 3"), "Upper clothing group shows mixed checkbox icon when Back cape is hidden")
+	var group_check := _ui_find("Visibility_upper_clothing") as CheckBox
+	await _ui_scroll_to(scroll, group_check)
+	var group_parts := vis_manager.get_descendant_leaves(&"upper_clothing")
+	await _ui_tap_touch(group_check.get_global_rect().get_center(), 13)
+	_check(app.get_visibility_group_state(&"upper_clothing") == "on" and app.is_item_visible(&"upper_cape") and not ui.is_visibility_control_mixed(&"upper_clothing"), "tapping a mixed group reveals the whole group and clears mixed icon")
+	await _ui_tap_touch(group_check.get_global_rect().get_center(), 14)
+	var all_upper_hidden := app.get_visibility_group_state(&"upper_clothing") == "off"
+	for part in group_parts:
+		if app.is_item_visible(part):
+			all_upper_hidden = false
+	_check(all_upper_hidden and app.is_item_visible(&"lower_front_skirt"), "tapping an on group hides only its descendants")
+	app.SetAllVisible(true)
+	ui.call("_show_tab", &"model")
+	await _wait_process(2)
+
+	# Tap versus drag threshold and drag-anywhere scrolling.
+	scroll.scroll_vertical = 0
+	await _wait_process(1)
+	await _ui_scroll_to(scroll, chk_character)
+	var chk_state_before := app.is_item_visible(&"character")
+	var tap_scroll_before := scroll.scroll_vertical
+	var chk_pos := chk_character.get_global_rect().get_center()
+	_push_touch(chk_pos, 15, true)
+	await _wait_process(1)
+	_push_drag(chk_pos + Vector2(0, -3), 15, Vector2(0, -3))
+	await _wait_process(1)
+	_push_touch(chk_pos + Vector2(0, -3), 15, false)
+	await _wait_process(2)
+	_check(app.is_item_visible(&"character") != chk_state_before and scroll.scroll_vertical == tap_scroll_before, "sub-threshold 3px movement remains a tap and preserves scroll offset (%d -> %d)" % [tap_scroll_before, scroll.scroll_vertical])
+	app.SetAllVisible(true)
+	ui.call("_show_tab", &"model")
+	await _wait_process(2)
+	scroll.scroll_vertical = 0
+	await _wait_process(1)
+	await _ui_scroll_to(scroll, chk_character)
+	var scroll_before_drag := scroll.scroll_vertical
+	var hidden_before_drag := int(app.get_visibility_summary().get("hidden_leaves", -1))
+	await _ui_drag_touch(chk_character.get_global_rect().get_center(), 16, Vector2(0, -14), 8)
+	await _wait_process(2)
+	_check(scroll.scroll_vertical > scroll_before_drag, "swiping upward starting on a checkbox scrolls panel content")
+	_check(int(app.get_visibility_summary().get("hidden_leaves", -1)) == hidden_before_drag and hidden_before_drag == 0, "drag beyond threshold scrolls without toggling checkbox under finger")
+	ui.cancel_panel_gestures()
+
+	# Inertia/fling, clamping and cancellation.
+	ui.call("_show_tab", &"model")
+	await _wait_process(2)
+	scroll.scroll_vertical = 0
+	await _wait_process(1)
+	await _ui_scroll_to(scroll, chk_character)
+	var flick_start := chk_character.get_global_rect().get_center()
+	await _ui_drag_touch(flick_start, 17, Vector2(0, -14), 7)
+	var at_release := scroll.scroll_vertical
+	var release_velocity := ui.get_panel_scroll_velocity()
+	await _wait_process(10)
+	var after_inertia := scroll.scroll_vertical
+	_check(at_release > 0 and after_inertia > at_release, "releasing a flick continues scrolling with inertia (%d -> %d)" % [at_release, after_inertia])
+	_check(absf(release_velocity) >= CharacterPlaygroundUI.PANEL_FLING_MIN_SPEED, "flick release velocity exceeds inertia threshold")
+	ui.cancel_panel_gestures()
+	_check(not ui.is_panel_scroll_dragging() and is_zero_approx(ui.get_panel_scroll_velocity()), "cancel_panel_gestures clears drag state and inertia")
+	scroll.scroll_vertical = 0
+	await _wait_process(1)
+	await _ui_scroll_to(scroll, chk_character)
+	await _ui_drag_touch(chk_character.get_global_rect().get_center(), 18, Vector2(0, 18), 5)
+	_check(scroll.scroll_vertical == 0, "downward pull at top clamps without negative scroll")
+	ui.cancel_panel_gestures()
+	var max_scroll := int(ui.call("_max_panel_scroll"))
+	scroll.scroll_vertical = max_scroll
+	await _wait_process(1)
+	var bottom_row := _ui_find("Visibility_accessory_ribbon") as CheckBox
+	await _ui_drag_touch(bottom_row.get_global_rect().get_center(), 18, Vector2(0, -18), 5)
+	_check(scroll.scroll_vertical == max_scroll, "upward pull at bottom stays clamped to max scroll")
+	ui.cancel_panel_gestures()
+
+	# Horizontal swipes and interrupted gestures must never become checkbox taps.
+	ui.call("_show_tab", &"model")
+	await _wait_process(2)
+	await _ui_scroll_to(scroll, chk_character)
+	var horizontal_scroll_before := scroll.scroll_vertical
+	await _ui_drag_touch(chk_character.get_global_rect().get_center(), 26, Vector2(15, 0), 3)
+	_check(app.is_item_visible(&"character") and scroll.scroll_vertical == horizontal_scroll_before, "horizontal swipe across checkbox neither toggles nor scrolls")
+	app.SetAllVisible(true)
+	for interruption in ["focus", "resize"]:
+		await _ui_scroll_to(scroll, chk_character)
+		var interrupted_start := chk_character.get_global_rect().get_center()
+		_push_touch(interrupted_start, 27, true)
+		_push_drag(interrupted_start + Vector2(0, -24), 27, Vector2(0, -24))
+		if interruption == "focus":
+			ui.notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
+		else:
+			root.size_changed.emit()
+		_check(not ui.is_panel_scroll_dragging() and is_zero_approx(ui.get_panel_scroll_velocity()), "%s interruption cancels panel touch ownership" % interruption)
+		_push_touch(interrupted_start + Vector2(0, -24), 27, false)
+		ui.cancel_panel_gestures()
+
+	# Tab switch cancels an active panel gesture; canceled Touch event stops without inertia or tap.
+	ui.call("_show_tab", &"model")
+	await _wait_process(2)
+	scroll.scroll_vertical = 0
+	await _wait_process(1)
+	await _ui_scroll_to(scroll, chk_character)
+	var cancel_pos := chk_character.get_global_rect().get_center()
+	_push_touch(cancel_pos, 19, true)
+	await _wait_process(1)
+	for i in 4:
+		_push_drag(cancel_pos + Vector2(0, -14.0 * float(i + 1)), 19, Vector2(0, -14))
+		await _wait_process(1)
+	_check(ui.is_panel_scroll_dragging() and scroll.scroll_vertical > 0, "drag is active before cancellation")
+	ui.call("_show_tab", &"camera")
+	await _wait_process(2)
+	_check(not ui.is_panel_scroll_dragging() and is_zero_approx(ui.get_panel_scroll_velocity()) and scroll.scroll_vertical == 0, "tab switch cancels active panel drag, inertia and resets scroll")
+	var yaw_cancel := cam.GetYawDegrees()
+	_push_touch(Vector2(100, 100), 19, false)
+	await _wait_process(2)
+	_check(is_equal_approx(cam.GetYawDegrees(), yaw_cancel), "stale release after panel cancellation is ignored and does not orbit camera")
+	ui.call("_show_tab", &"model")
+	await _wait_process(2)
+	scroll.scroll_vertical = 0
+	await _wait_process(1)
+	await _ui_scroll_to(scroll, chk_character)
+	var canceled_start := chk_character.get_global_rect().get_center()
+	_push_touch(canceled_start, 20, true)
+	await _wait_process(1)
+	for i in 4:
+		_push_drag(canceled_start + Vector2(0, -14.0 * float(i + 1)), 20, Vector2(0, -14))
+		await _wait_process(1)
+	var before_canceled_release := scroll.scroll_vertical
+	_check(ui.is_panel_scroll_dragging() and before_canceled_release > 0, "drag active before OS canceled touch")
+	_push_touch_canceled(canceled_start + Vector2(0, -56), 20)
+	await _wait_process(1)
+	var after_canceled_release := scroll.scroll_vertical
+	await _wait_process(6)
+	_check(not ui.is_panel_scroll_dragging() and is_zero_approx(ui.get_panel_scroll_velocity()) and scroll.scroll_vertical == after_canceled_release, "OS-canceled touch cancels scroll without inertia or further movement")
+	_check(int(app.get_visibility_summary().get("hidden_leaves", -1)) == 0, "canceled or dragged panel touches never toggle controls")
+	# Collapse cancels active drag and hides panel.
+	await _ui_scroll_to(scroll, chk_character)
+	var collapse_start := chk_character.get_global_rect().get_center()
+	_push_touch(collapse_start, 21, true)
+	await _wait_process(1)
+	for i in 4:
+		_push_drag(collapse_start + Vector2(0, -14.0 * float(i + 1)), 21, Vector2(0, -14))
+		await _wait_process(1)
+	_check(ui.is_panel_scroll_dragging(), "drag active before panel collapse")
+	ui.call("_set_panel_collapsed", true)
+	await _wait_process(2)
+	_check(ui.is_panel_collapsed() and not panel.visible and not ui.is_panel_scroll_dragging() and is_zero_approx(ui.get_panel_scroll_velocity()), "collapsing panel cancels active drag and inertia")
+	_push_touch(collapse_start + Vector2(0, -56), 21, false)
+	await _wait_process(1)
+	ui.call("_set_panel_collapsed", false)
+	await _wait_process(2)
+	_check(not ui.is_panel_collapsed() and panel.visible, "panel expands again after collapse cancellation test")
+
+	# Slider drag isolation: touch/mouse drags on HSlider never scroll panel; mouse drag changes value.
+	app.ResetAppearance()
+	ui.call("_show_tab", &"customize")
+	await _wait_process(2)
+	var height_slider := _ui_find("BodyParam_height") as HSlider
+	if not _check(height_slider != null, "height slider exists for isolation test"):
+		_section_done()
+		return
+	await _ui_scroll_to(scroll, height_slider)
+	var slider_rect := height_slider.get_global_rect()
+	var track_point := slider_rect.position + Vector2(slider_rect.size.x * 0.65, slider_rect.size.y * 0.5)
+	_check(scroll.get_global_rect().has_point(track_point) and bool(ui.call("_is_pointer_over_exclusive_control", track_point)), "height slider point is visible and classified as exclusive")
+	var slider_scroll_before := scroll.scroll_vertical
+	var height_before := float(app.get_body_parameters().get("height", 1.0))
+	var player_before_slider := player.global_position
+	var cam_yaw_before := cam.GetYawDegrees()
+	var cam_dist_before := cam.GetTargetDistance()
+	await _ui_drag_touch(track_point, 22, Vector2(-10, -4), 6)
+	await _wait_process(2)
+	_check(scroll.scroll_vertical == slider_scroll_before and not ui.is_panel_scroll_dragging(), "touch drag starting on a slider never scrolls the panel")
+	_check(player.global_position.distance_to(player_before_slider) < 0.02 and is_equal_approx(cam.GetYawDegrees(), cam_yaw_before) and is_equal_approx(cam.GetTargetDistance(), cam_dist_before), "slider-area touch never moves character or orbits/zooms camera")
+	ui.cancel_panel_gestures()
+	await create_timer(0.2).timeout
+	scroll.scroll_vertical = slider_scroll_before
+	await _wait_process(1)
+	height_before = float(app.get_body_parameters().get("height", 1.0))
+	_push_mouse_button(track_point, MOUSE_BUTTON_LEFT, true)
+	await _wait_process(1)
+	for i in 5:
+		_push_mouse_motion(track_point + Vector2(-10.0 * float(i + 1), 0), Vector2(-10, 0), MOUSE_BUTTON_MASK_LEFT)
+		await _wait_process(1)
+	_push_mouse_button(track_point + Vector2(-50, 0), MOUSE_BUTTON_LEFT, false)
+	await _wait_process(2)
+	_check(not is_equal_approx(float(app.get_body_parameters().get("height", 1.0)), height_before), "dragging the height slider changes its body value")
+	_check(scroll.scroll_vertical == slider_scroll_before and is_zero_approx(ui.get_panel_scroll_velocity()), "slider value drag does not scroll the panel")
+	_check(player.global_position.distance_to(player_before_slider) < 0.02 and is_equal_approx(cam.GetYawDegrees(), cam_yaw_before) and is_equal_approx(cam.GetTargetDistance(), cam_dist_before), "slider value drag moves neither character nor camera")
+	app.SetBodyParameter(&"height", 1.0)
+	await _guard_frames(1)
+
+	# Swiping over buttons/labels changes only scroll, never customization/camera/player state.
+	app.ResetAppearance()
+	_expect(app.SetBodyParameter(&"height", 1.05), CharacterCommandResult.Status.ACCEPTED, &"parameter_set", "height deviates before Customize swipe test")
+	ui.call("_show_tab", &"customize")
+	await _wait_process(2)
+	var preset_button := _ui_find("ButtonPreset_default") as Button
+	await _ui_scroll_to(scroll, preset_button)
+	var preset_scroll_before := scroll.scroll_vertical
+	var preset_id_before := app.get_active_preset_id()
+	var morphs_before := JSON.stringify(app.get_morphs())
+	var height_swipe_before := float(app.get_body_parameters().get("height", 1.0))
+	var yaw_swipe := cam.GetYawDegrees()
+	var pos_swipe := player.global_position
+	await _ui_drag_touch(preset_button.get_global_rect().get_center(), 23, Vector2(0, -12), 7)
+	await _wait_process(2)
+	_check(scroll.scroll_vertical > preset_scroll_before, "swipe starting on a Customize button scrolls panel content")
+	_check(is_equal_approx(float(app.get_body_parameters().get("height", 1.0)), height_swipe_before) and app.get_active_preset_id() == preset_id_before and JSON.stringify(app.get_morphs()) == morphs_before, "panel swipe does not activate preset or change body/morph customization values")
+	_check(player.global_position.distance_to(pos_swipe) < 0.02 and is_equal_approx(cam.GetYawDegrees(), yaw_swipe), "panel swipe does not move character or rotate camera")
+	ui.cancel_panel_gestures()
+	app.ResetAppearance()
+	await _guard_frames(1)
+
+	# Simultaneous joystick + panel scroll multitouch ownership.
+	await _reset_player(true)
+	ui.call("_show_tab", &"movement")
+	await _wait_process(2)
+	scroll.scroll_vertical = 0
+	await _wait_process(1)
+	var actions_header := _ui_find("Section_movement_actions") as Button
+	await _ui_scroll_to(scroll, actions_header)
+	var panel_touch_start := actions_header.get_global_rect().get_center()
+	_check(scroll.get_global_rect().has_point(panel_touch_start), "movement section header is inside scroll viewport for multitouch test")
+	var joy_center := touch.get_joystick_center()
+	var multi_pos_before := player.global_position
+	var multi_yaw_before := cam.GetYawDegrees()
+	_push_touch(joy_center + Vector2(70, 0), 24, true)
+	await _wait_physics(3)
+	_check(touch.is_joystick_active(), "joystick finger owns movement gesture before panel multitouch")
+	_push_touch(panel_touch_start, 25, true)
+	await _wait_process(1)
+	var multi_point := panel_touch_start
+	for i in 6:
+		multi_point += Vector2(0, -12)
+		_push_drag(multi_point, 25, Vector2(0, -12))
+		await _wait_process(1)
+	_check(scroll.scroll_vertical > 0 and touch.is_joystick_active(), "panel scroll with a second finger keeps joystick movement active simultaneously")
+	_check(touch.get_camera_touch_indices().is_empty() and is_equal_approx(cam.GetYawDegrees(), multi_yaw_before), "second finger scrolling panel never joins camera orbit")
+	await _wait_physics(3)
+	_check(player.global_position.distance_to(multi_pos_before) > 0.03, "character keeps moving while panel scrolls on another finger")
+	_push_touch(multi_point, 25, false)
+	await _wait_process(1)
+	ui.cancel_panel_gestures()
+	_push_touch(joy_center + Vector2(70, 0), 24, false)
+	await _wait_physics(2)
+	_check(not touch.is_joystick_active() and touch.get_camera_touch_indices().is_empty(), "joystick release ends movement independently of panel finger release")
+	_check(int(app.get_visibility_summary().get("hidden_leaves", -1)) == 0 and app.get_equipped(&"upper_clothing") != &"", "panel scroll/gesture isolation leaves visibility and equipment unchanged")
+
+	await _reset_player(true)
+	ui.call("_set_compact_top_bar", false)
+	ui.call("_sync_inspection_ui")
+	ui.call("_show_tab", &"movement")
+	ui.call("_set_ui_visible", true)
+	ui.call("_set_panel_collapsed", false)
+	await _wait_process(2)
+	_section_done()
+
+
 func _test_cleanup_checks() -> void:
 	_section("Cleanup, authored asset preservation and default state restoration")
 	_restore_default_save()
@@ -2549,7 +3461,7 @@ func _test_cleanup_checks() -> void:
 			_check(FileAccess.file_exists(AppearanceManager.DEFAULT_SAVE_PATH) and FileAccess.get_file_as_string(AppearanceManager.DEFAULT_SAVE_PATH) == _user_save_backup, "pre-existing default appearance save restored exactly")
 		else:
 			_check(not FileAccess.file_exists(AppearanceManager.DEFAULT_SAVE_PATH), "test-created default appearance save removed")
-	for temp_path in ["user://test_foundation_appearance.json", "user://test_foundation_bad.json", "user://test_foundation_bad_schema.json"]:
+	for temp_path in ["user://test_foundation_appearance.json", "user://test_foundation_bad.json", "user://test_foundation_bad_schema.json", "user://test_foundation_visibility.json"]:
 		_check(not FileAccess.file_exists(temp_path), "temporary save removed: %s" % temp_path)
 
 	app.ResetAppearance()
@@ -2596,8 +3508,10 @@ func _test_cleanup_checks() -> void:
 		_check(skeleton_instance.get_bone_count() == 141, "authored skeleton bone count preserved after cleanup")
 	var hair_mesh := rig.get_primary_skeleton().get_node_or_null("Hair_Highpoly") as MeshInstance3D
 	if _check(hair_mesh != null, "authored Hair_Highpoly node still present"):
-		var hair_material := hair_mesh.get_active_material(0)
+		var hair_material := hair_mesh.mesh.surface_get_material(0) if hair_mesh.mesh != null else null
 		_check(hair_material != null and hair_material.resource_path == "res://assets/Rosalie_Blackwood/materials/Hair_Material.tres", "authored hair material resource untouched by tints")
+		var hair_active := hair_mesh.get_active_material(0) as ShaderMaterial
+		_check(hair_active != null and hair_active.get_meta(&"render_fix", &"") == &"opaque_cell" and hair_active.get_shader_parameter("albedo_color") != null and (hair_active.get_shader_parameter("albedo_color") as Color).is_equal_approx(Color.WHITE), "cleanup keeps opaque no-ALPHA hair variant with neutral tint")
 	var leftover_attachment := rig.get_primary_skeleton().find_child("AccessoryAttachment", true, false)
 	if leftover_attachment == null:
 		leftover_attachment = rig.get_secondary_skeleton().find_child("AccessoryAttachment", true, false) if rig.get_secondary_skeleton() != null else null

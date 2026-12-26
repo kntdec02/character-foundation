@@ -290,3 +290,33 @@ verification 16/16. Artifact `rosalie-character-foundation-android-debug`
 persistent debug-keystore Actions secrets were not configured (workflow support
 is in place); see `docs/character-audit.md` §6.7. A second physical device
 playtest is still required before claiming visual/touch/layout defects resolved.
+
+## Development diary — integrated Mode 5 delivery (2026-12-26)
+
+- Resumed the existing foundation at `7cc50dc` on `feature/character-foundation`;
+  fetched the remote and confirmed no newer branch commits before editing.
+- Integrated the user's confirmed Mode 5 diagnosis using a dedicated material
+  manager. Preserved all 31 outline references and transparent eye surfaces;
+  opaque materials no longer write ALPHA. Cached tint overrides remain stable.
+- Added reversible model/clothing visibility with 21 leaves, nine groups,
+  paired LOD clothing, mixed checkboxes and optional schema-1 persistence.
+- Corrected asset assumptions from runtime inspection: low body has six surfaces,
+  high body seven. Corrected accessory equip ordering so saved visibility applies
+  immediately to newly built ribbons.
+- Implemented thresholded content-drag scrolling and inertia; retained native
+  slider/popup handling and independent gameplay touch ownership. Regression
+  tests exposed horizontal-swipe tap replay and missing focus/resize cancellation;
+  both were corrected before delivery.
+- Fixed Customize drawer overflow from long OptionButton items, compact tab
+  labels and clipped Reset/Show All controls. Added Model as the seventh tab.
+- Extended the foundation suite to **1,633 checks / 12 sections**, all passing.
+  Added isolated fresh-process save/write/read/invalid-startup verification.
+- Kept movement, camera, animation, constraints and IK implementations; their
+  existing behavioral regressions pass with the integrated material/UI work.
+- Android identity remains `com.kntdec02.characterfoundation`; version code 2 /
+  `1.2.0-mode5` identifies this integrated build. CI uses the existing Android
+  workflow, now requiring the updated suite and startup checks.
+
+Delivery record and device acceptance checklist: [Mode 5 mobile delivery](mode5-mobile-delivery.md).
+Physical GPU, finger ergonomics and sustained Android performance remain to be
+verified with this APK, separately from the confirmed diagnostic Mode 5 test.

@@ -23,8 +23,8 @@ const FOOT_CHAINS := {
 	&"left": [CHAIN_FOOT_LEFT, "Tigh.L", "Shin.L", "Foot.L"],
 	&"right": [CHAIN_FOOT_RIGHT, "Tigh.R", "Shin.R", "Foot.R"],
 }
-const DOUBLE_SIDED_CLOTH_SHADER_PATH: String = "res://scripts/character/shaders/character_double_sided_cell.gdshader"
-const CLOTH_MATERIAL_FILES: Array[String] = ["Cloth_Material.tres", "Jacket_Material.tres", "Raincoat_Material.tres"]
+const DOUBLE_SIDED_CLOTH_SHADER_PATH: String = CharacterMaterialManager.DOUBLE_SIDED_CLOTH_SHADER_PATH
+const CLOTH_MATERIAL_FILES: Array[String] = CharacterMaterialManager.CLOTH_MATERIAL_FILES
 
 @export var visuals_path: NodePath = ^"Visuals"
 @export var auto_look_targets: bool = true
@@ -57,6 +57,7 @@ var _ground_collision_mask: int = 1
 var _setup_done: bool = false
 var _joint_profiles: Dictionary = {}
 var _double_sided_cloth_surfaces: int = 0
+var _material_manager: CharacterMaterialManager
 var _camera_occlusion_hidden: bool = false
 
 
@@ -189,48 +190,20 @@ static func _hinge_profile(axis: Vector3, min_deg: float, max_deg: float) -> Joi
 # ---------------------------------------------------------------------------
 
 func _apply_authored_double_sided_cloth() -> void:
-	## The authored GLB declares its materials doubleSided, while the extracted
-	## upstream Cloth_Material overrides with cell_shader cull_back + an outline
-	## next_pass using cull_front. Open coat/cape/skirt shells therefore expose
-	## the dark outline pass instead of their textured inside when viewed from
-	## certain angles. Honour the authored two-sided intent for cloth surfaces
-	## only via a runtime override material derived from the upstream shader.
+	## Installs the complete Mode 5 material set through CharacterMaterialManager:
+	## no-ALPHA opaque variants for cloth/body/face/hair/iris/dot with original
+	## outline next-pass, double-sided culling for authored cloth shells, and the
+	## original ALPHA-writing shader only for genuinely transparent eye surfaces.
 	_double_sided_cloth_surfaces = 0
 	if _visuals == null:
 		return
-	var shader := load(DOUBLE_SIDED_CLOTH_SHADER_PATH) as Shader
-	if shader == null:
-		push_warning("CharacterRig: double-sided cloth shader is unavailable.")
-		return
-	for node in _visuals.find_children("*", "MeshInstance3D", true, false):
-		var mi := node as MeshInstance3D
-		if mi == null or mi.mesh == null:
-			continue
-		for si in mi.mesh.get_surface_count():
-			var source := mi.mesh.surface_get_material(si) as ShaderMaterial
-			if source == null or not _is_cloth_material(source):
-				continue
-			if mi.get_surface_override_material(si) != null:
-				var existing := mi.get_surface_override_material(si) as ShaderMaterial
-				if existing != null and existing.get_meta(&"render_fix", &"") == &"double_sided_cloth":
-					continue
-			var override_material := ShaderMaterial.new()
-			override_material.resource_name = "%s_DoubleSided_%d" % [String(mi.name), si]
-			override_material.shader = shader
-			override_material.render_priority = source.render_priority
-			override_material.next_pass = source.next_pass
-			for prop in source.get_property_list():
-				var prop_name := String(prop.get("name", ""))
-				if not prop_name.begins_with("shader_parameter/"):
-					continue
-				var param_name := prop_name.trim_prefix("shader_parameter/")
-				var value: Variant = source.get_shader_parameter(param_name)
-				if value != null:
-					override_material.set_shader_parameter(param_name, value)
-			override_material.set_meta(&"render_fix", &"double_sided_cloth")
-			override_material.set_meta(&"authored_material", source.resource_path)
-			mi.set_surface_override_material(si, override_material)
-			_double_sided_cloth_surfaces += 1
+	if _material_manager == null:
+		_material_manager = CharacterMaterialManager.new()
+		_material_manager.name = &"Materials"
+		add_child(_material_manager)
+	_material_manager.setup(_visuals)
+	var audit := _material_manager.get_render_audit()
+	_double_sided_cloth_surfaces = int(audit.get("cloth_surfaces", 0))
 
 
 func _is_cloth_material(material: ShaderMaterial) -> bool:
@@ -251,6 +224,22 @@ func get_cloth_material_state() -> Dictionary:
 		"shader_path": DOUBLE_SIDED_CLOTH_SHADER_PATH,
 		"authored_materials_untouched": true,
 	}
+
+
+func get_material_manager() -> CharacterMaterialManager:
+	return _material_manager
+
+
+func get_render_audit() -> Dictionary:
+	if _material_manager == null:
+		return {}
+	return _material_manager.get_render_audit()
+
+
+func get_surface_audit() -> Array[Dictionary]:
+	if _material_manager == null:
+		return []
+	return _material_manager.get_surface_audit()
 
 
 func SetCameraTooCloseHidden(hidden: bool) -> void:

@@ -609,3 +609,47 @@ touch/layout defects are not claimed resolved.
   configuration, build and static APK verification only. A second physical
   Android playtest is required for the visual/touch/layout/performance items
   in the README Phase 2 checklist.
+
+### 6.8 Integrated Mode 5, mobile scrolling and Model visibility (2026-12-26)
+
+Development continues on `feature/character-foundation`, based on `7cc50dc`.
+The original baseline and diagnostic worktrees remain separate. Physical
+diagnostic Mode 5 (no opaque ALPHA writes plus original outlines) passed the
+user's test; reference commit `4c0bf38889ee38ae75b910331574db569efbd75e` is read-only.
+
+The foundation now delegates runtime material variants to
+`CharacterMaterialManager`: 41 surfaces, 37 opaque with no ALPHA output, four
+transparent eye surfaces, 26 double-sided cloth surfaces, two toon dots and
+31 preserved outline passes. Authored geometry/materials/shaders are unchanged.
+
+`CharacterVisibilityManager` defines 21 leaves and nine groups, including all
+13 high/low clothing pairs. Hiding shared body components uses reversible
+discard overrides; the body has seven high-detail and six low-detail surfaces.
+An initial assumed low-detail surface 6 was removed after runtime inspection
+proved it did not exist. All visibility targets are now range-checked in tests.
+New ribbons apply appearance visibility before the equipment-ID commit, avoiding
+the previous transient mismatch. Performance and appearance visibility gates
+both apply. Visibility is separate from equipment and never creates body geometry.
+
+The Model tab exposes tri-state groups and individual controls. Customize's
+long OptionButton labels previously expanded the drawer to 694px; concise
+labels and disabled longest-item sizing restore the intended width. Content
+minimum widths fit 360px drawers. Reset/Show All labels fit their buttons.
+Panel touch arbitration supports thresholded content scrolling, inertia and
+native slider ownership. Horizontal swipes cancel taps; focus, resize and
+Android cancellation clear panel ownership.
+
+Schema 1 retains compatibility through optional visibility booleans. Explicit
+Save JSON persists the look and boot-time loading restores it. Tests run write,
+read and malformed-save startup in separate processes with isolated user data.
+
+Local foundation evidence: **1,633 checks / zero failures**, **12/12 sections**.
+Existing walking/running/jumping/dash, state transitions, camera direction/orbit/
+zoom/collision, look-at, pose guards, IK, body limits, morphs and performance
+contracts still pass. No replacement controller, skeleton or animation system
+was introduced. There are still no authored run/jump/dash/landing clips.
+
+See [integrated delivery](mode5-mobile-delivery.md) for the build record,
+architecture decisions, performance limits and physical-device checklist.
+The diagnostic result does not substitute for visual/touch/performance testing
+of the integrated APK.

@@ -286,9 +286,14 @@ func _apply_accessories_visibility() -> void:
 		return
 	for node in get_tree().get_nodes_in_group(&"character_accessory"):
 		if node is MeshInstance3D:
-			(node as MeshInstance3D).visible = _accessories_visible
+			var mi := node as MeshInstance3D
+			# The performance gate combines with the independent Model &
+			# Clothing visibility toggle: both must allow the piece to show.
+			var appearance_allowed := bool(mi.get_meta(&"appearance_visible", true))
+			var shown := _accessories_visible and appearance_allowed
+			mi.visible = shown
 			# Keep hidden accessories from being rendered at all.
-			(node as MeshInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if _accessories_visible else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if shown else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 
 func _count_accessory_meshes() -> int:
