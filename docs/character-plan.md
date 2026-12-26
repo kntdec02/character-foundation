@@ -361,5 +361,17 @@ verified with this APK, separately from the confirmed diagnostic Mode 5 test.
   universal packs, gameplay environment interactions and procedural worlds are
   documented boundaries, not implemented.
 - Android identity bumps to `1.3.0-phase1` / version code 3 for hosted export
-  verification. Physical-device GPU/touch/FPS/thermal validation remains
-  outstanding and is not claimed from headless host evidence.
+  verification. Hosted CI run
+  [`51915389559`](https://github.com/kntdec02/character-foundation/actions/runs/51915389559)
+  passed on build commit `35660b2` (project checks 40/40, APK checks 16/16).
+  Verified artifact
+  [`17899491738`](https://github.com/kntdec02/character-foundation/actions/runs/51915389559/artifacts/17899491738)
+  contains `rosalie-character-foundation-arm64-debug.apk` (49,664,837 bytes,
+  SHA-256
+  `ad6dbccde0b71bdc309e8d458c1998097e2babb30d1b97a500c9f94d0f95aae9`,
+  `1.3.0-phase1`/code 3, `arm64-v8a`, valid v2/v3 signatures). A prior failed
+  dispatch found a headless dummy-renderer teardown warning from retaining a
+  PackedScene on a runtime definition; `visual_scene_path` now loads the scene
+  on demand and the final run is warning-clean. Physical-device
+  GPU/touch/FPS/thermal validation remains outstanding and is not claimed from
+  headless host evidence.

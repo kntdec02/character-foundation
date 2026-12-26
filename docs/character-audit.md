@@ -808,5 +808,15 @@ root-cause audit above. The full delivery record is
   five landing scenarios; these are not Android frame-pacing measurements. No
   physical Android device/GPU is available, so Mobile/Vulkan visuals, touch
   feel, layout, sustained FPS and thermal behavior remain unverified on
-  hardware. Hosted CI/APK evidence for the Phase 1 version `1.3.0-phase1`
-  (code 3) is recorded in the delivery document and plan diary after the run.
+  hardware. **Hosted result:** GitHub Actions run
+  [`51915389559`](https://github.com/kntdec02/character-foundation/actions/runs/51915389559)
+  passed on build commit `35660b2d51dafece1362a6cf509c9c9309039857` (project
+  checks 40/40, APK checks 16/16). Verified ARM64 debug APK artifact
+  [`17899491738`](https://github.com/kntdec02/character-foundation/actions/runs/51915389559/artifacts/17899491738):
+  `rosalie-character-foundation-arm64-debug.apk`, 49,664,837 bytes, SHA-256
+  `ad6dbccde0b71bdc309e8d458c1998097e2babb30d1b97a500c9f94d0f95aae9`,
+  package `com.kntdec02.characterfoundation`, version `1.3.0-phase1` (code 3),
+  `arm64-v8a`, valid v2/v3 debug signatures. An earlier CI dispatch exposed a
+  headless dummy-renderer teardown warning from retaining a PackedScene on a
+  runtime definition; definitions now use `visual_scene_path` loaded on demand
+  and the warning is absent. The artifact is not an on-device/GPU test.

@@ -126,8 +126,29 @@ interactions beyond the playground physics tests, and procedural world
 generation. Those should build on the definition/switcher seams only when
 requirements and acceptance tests are defined.
 
-## Hosted delivery
+## Hosted delivery and verified APK
 
-The final hosted CI run, APK artifact size/SHA-256 and verification evidence are
-recorded after the build run; see the final delivery entry appended to
-`docs/character-audit.md` and `docs/character-plan.md`.
+Hosted CI run
+[`51915389559`](https://github.com/kntdec02/character-foundation/actions/runs/51915389559)
+passed on build commit `35660b2d51dafece1362a6cf509c9c9309039857` (all 21 job
+steps green, including headless import, 1,841-check suite, isolated startup
+`write`/`read`/`invalid`, player/playground/legacy smoke tests, signed ARM64
+export and APK verification). A prior dispatch failed only because headless
+teardown emitted `Parameter "material" is null` from the dummy renderer while a
+runtime definition retained a PackedScene reference. Definitions now store
+`visual_scene_path` and load the scene on demand, which removes that warning on
+both host and CI.
+
+- **APK artifact:** [`rosalie-character-foundation-android-debug`](https://github.com/kntdec02/character-foundation/actions/runs/51915389559/artifacts/17899491738)
+  (artifact ID `17899491738`, zip 48,807,511 bytes, GitHub artifact zip SHA-256
+  `783ba1cc586971597799c122c296879a41d9739e51e5554e91ffc4f49e584dc2`).
+- **APK inside artifact:** `rosalie-character-foundation-arm64-debug.apk`,
+  49,664,837 bytes, SHA-256
+  `ad6dbccde0b71bdc309e8d458c1998097e2babb30d1b97a500c9f94d0f95aae9`.
+- **Identity/verification:** package `com.kntdec02.characterfoundation`,
+  version `1.3.0-phase1` (code `3`), min SDK 24, target SDK 36, only
+  `arm64-v8a` native ABI, valid v2/v3 signatures with the generated ephemeral
+  CI debug certificate (`CN=Godot`), test/docs/tools payload excluded.
+  `CI PROJECT CHECKS: 40/40 PASS`; `APK CHECKS: 16/16 PASS`.
+- **Host limitation remains:** this is a signed, manifest/ABI/payload-verified
+  debug APK, not an on-device or GPU visual/touch/performance verification.
