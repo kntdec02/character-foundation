@@ -665,3 +665,107 @@ See [integrated delivery](mode5-mobile-delivery.md) for the build record,
 architecture decisions, performance limits and physical-device checklist.
 The diagnostic result does not substitute for visual/touch/performance testing
 of the integrated APK.
+
+## 7. Phase 1 universal foundation audit and root-cause findings (2026-12-26)
+
+This audit was performed on `feature/character-foundation` after confirming
+commit `bfcb5b3` was clean and synced with origin. No Phase 1 archive, legacy
+scene or diagnostic worktree was used as the working base.
+
+### 7.1 Reproduced landing problem
+
+`tools/inspect_landing.gd` drives the real playground player through jumps
+while logging physics state, floor contact, horizontal/vertical velocity, the
+active clip and its position/playback scale, guard clamps, pelvis height and both
+foot heights every physics tick. The pre-change run is evidence, not an
+animation-only observation:
+
+- A walk jump with held intent lands at about `1.40 m/s`; a run jump lands at
+  about `3.20 m/s`. In both cases the controller emits `landed`, but the only
+  consequence is a fallback notice. Locomotion unconditionally enters
+  `Walk_Start` at scale `1.0` for its authored `0.467 s` length, even though the
+  character is already moving at full run speed (`docs`-referenced tool log and
+  code path `update_locomotion()` → `_enter_start()`).
+- While `Walk_Start` plays at scale `1.0`, physics continues moving the capsule
+  at `3.20 m/s`. This deliberately slow restart cycle creates the visible lurch
+  and foot sliding reported as a "stumble"; it is a state/animation mismatch,
+  not a bad authored clip. At the end of `Walk_Start`, `Walk` switches abruptly
+  to speed-scaled playback.
+- The old path has no landing classification: soft, normal, running, hard and
+  slope landings all take the same branch. Impact speed is ignored except for a
+  signal and a fallback event. There is no balance resource, recovery window,
+  control scaling or distinction between a normal jump and a genuine loss of
+  stability.
+- `_on_animation_finished` always enters `Walk` when `Walk_Start` ends, even if
+  intent was cleared or the character is blocked against a wall. This can leave
+  a stationary controller displaying a moving locomotion cycle.
+- Ground contact is reduced to `is_on_floor()` inside the controller. There is
+  no explicit contact record for pre-move velocity, slope angle, landing
+  normal/impact, air time or step events. There is no step-up logic; capsules
+  stop at risers that should be climbable with a configurable step height.
+
+### 7.2 Universality and anatomical gaps
+
+- `CharacterController`, `CharacterRig`, `PoseGuardModifier` and
+  `LocomotionAnimator` contain Rosalie-specific skeleton paths
+  (`Armature/Skeleton3D`, `Armature_001/Skeleton3D`), bone names
+  (`Tigh.L`, `Upper_Arm.L`, `Foot.L`, `Mch_Eye.L`), clip names and profile
+  construction. `PoseGuardModifier` also hardcodes the bones used for body
+  scaling and foot-control translation. Nothing consumes a character definition
+  or skeleton mapping resource.
+- No second humanoid rig exists to prove that proportions, hierarchy, naming and
+  clip names can differ without code changes. The 20 joint profiles are built in
+  script and keyed by Rosalie bone names, so another character cannot supply
+  its own limits as data.
+- Swing-twist profiles all use `Vector3.UP` as the twist axis. This is only
+  correct where the authored bone's local longitudinal axis happens to be Y;
+  there is no automatic rest-axis resolution. `SetJointPose` clamps using the
+  same fixed axis and does not share a resolved axis with the guard modifier.
+- Guardrails cover the existing profiles and clamp count, but there is no
+  skeleton-mapping validation, no data-defined joint set for another rig and no
+  continuity limit enabled by default. Existing tests pass the scripted 20
+  profiles; they do not prove portability.
+
+### 7.3 Mobile/input and performance findings
+
+- Mode 5's panel gesture arbitration in `_input`, thresholded drag scrolling,
+  inertia, native slider/popup ownership and gameplay/UI pointer separation
+  already have direct regression coverage (intentional taps, horizontal swipe
+  cancellation, focus/resize cancellation, hidden UI and panel touch blocking).
+  Phase 1 must preserve these behaviors and add coverage around the new
+  movement/landing diagnostics rather than replacing the gesture stack.
+- Desktop input distinguishes walk and run (`Shift`) but has no sprint gait.
+  Touch has walk/run plus jump/dash; there is no sprint API path beyond a raw
+  run speed. Movement parameters are centralized in `CharacterMovementConfig`,
+  but it lacks step height, coyote/buffer tuning, landing thresholds, balance
+  recovery and quality-independent physical tuning.
+- Headless timing cannot prove Android frame pacing. The existing performance
+  manager and LOD/foot-IK toggles remain; new work must avoid per-frame
+  allocation in hot paths, keep contact/balance math scalar, probe steps only
+  while blocked on the ground, and measure script/physics timings on this host
+  without claiming device FPS.
+
+### 7.4 Phase 1 implementation targets
+
+The following changes are justified directly by the findings above:
+
+1. Introduce a resource-based `CharacterDefinition` (identity, collision/proportion
+   dimensions, movement config, skeleton paths, semantic bone-role mapping,
+   animation-clip mapping, joint profiles, foot/camera offsets) with Rosalie as
+   the first definition and a second, differently proportioned/named procedural
+   mannequin definition for validation. Keep Rosalie's authored visuals,
+   appearance, materials and Mode 5 behavior intact.
+2. Replace the landing branch with explicit ground-contact and landing/balance
+   assessment driven by actual velocity and floor normal. Resume `Walk` at
+   momentum-appropriate speed for moving landings, use `Walk_Start` only for
+   near-stationary starts, use stop/idle only where physical momentum warrants
+   it, and expose soft/normal/running/hard/unstable outcomes. Trigger recovery
+   only for measured hard/steep/lateral conditions, never a normal jump.
+3. Add configurable step-up, sprint gait, coyote time and slope/support data;
+   keep public `Move` cap behavior compatible while adding gait-aware movement.
+4. Add automatic longitudinal twist axes, mapped bone roles and reusable
+   `Skeleton3D` modifier setup so Rosalie and the second mannequin share the
+   same controller, rig, guardrails and tests.
+5. Keep mobile gesture handling and visibility/customization regressions intact,
+   add optional diagnostics to the existing overlay/Diagnostics tab, and record
+   measured host results plus honest device limits.
