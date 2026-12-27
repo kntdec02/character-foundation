@@ -7,17 +7,22 @@ extends Node3D
 
 signal debug_overlay_toggled(enabled: bool)
 signal inspection_mode_changed(enabled: bool)
+signal active_player_changed(character: CharacterController, previous: CharacterController)
 
 @export var player_path: NodePath = ^"PlayerCharacter"
 @export var world_path: NodePath = ^"World"
 @export var ui_path: NodePath = ^"PlaygroundUI"
 @export var overlay_path: NodePath = ^"DebugLayer/DebugOverlay"
 @export var auto_respawn_below_y: float = -4.0
+@export var player_scene_path: String = "res://scenes/player_character.tscn"
+@export var scout_definition_path: String = "res://data/characters/scout_mannequin.tres"
 
 var _player: CharacterController
 var _world: CharacterPlaygroundWorld
 var _ui: CharacterPlaygroundUI
 var _overlay: CharacterPlaygroundDebugOverlay
+var _switcher: CharacterSwitcher
+var _scout: CharacterController
 var _debug_enabled: bool = false
 var _result_banner: CharacterCommandResult
 var _inspection_mode: bool = false
@@ -58,6 +63,51 @@ func _ready() -> void:
 		_debug_enabled = _overlay.is_debug_enabled()
 		if not _overlay.visible:
 			_overlay.visible = true
+	_setup_builtin_switching()
+
+
+func _setup_builtin_switching() -> void:
+	if _player == null or _switcher != null:
+		return
+	_switcher = CharacterSwitcher.new()
+	_switcher.name = &"CharacterSwitcher"
+	add_child(_switcher)
+	_switcher.active_character_changed.connect(_on_active_character_changed)
+	_switcher.register_character(_player)
+	_bind_debug_toggle_driver(_player)
+	var player_scene := load(player_scene_path) as PackedScene
+	var scout_def := load(scout_definition_path) as CharacterDefinition
+	if player_scene != null and scout_def != null and _world != null:
+		_scout = _switcher.spawn_character(self, player_scene, scout_def, _world.get_spawn_position(), _world.get_spawn_yaw_degrees())
+		if _scout != null:
+			_scout.name = &"ScoutCharacter"
+			var scout_touch := _scout.get_node_or_null("TouchLayer/TouchControls") as CharacterTouchControls
+			if scout_touch != null:
+				scout_touch.set_ui_blocker(Callable(_ui, "is_screen_point_blocked") if _ui != null else Callable())
+
+
+func _bind_debug_toggle_driver(target: CharacterController) -> void:
+	if target == null:
+		return
+	var driver := target.get_node_or_null("InputDriver") as CharacterInputDriver
+	if driver != null and not driver.debug_toggle_requested.is_connected(_on_debug_toggle_requested):
+		driver.debug_toggle_requested.connect(_on_debug_toggle_requested)
+
+
+func _on_active_character_changed(character: CharacterController, previous: CharacterController) -> void:
+	if character == null:
+		return
+	_player = character
+	_bind_debug_toggle_driver(character)
+	active_player_changed.emit(character, previous)
+
+
+func get_character_switcher() -> CharacterSwitcher:
+	return _switcher
+
+
+func get_scout_character() -> CharacterController:
+	return _scout
 
 
 func _process(_delta: float) -> void:

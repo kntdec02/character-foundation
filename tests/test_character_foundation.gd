@@ -319,9 +319,11 @@ func _run() -> void:
 	await _test_ui_and_debug()
 	await _test_mobile_panel_gestures()
 	await _test_universal_definitions()
+	await _test_jump_animation()
+	await _test_selector_and_mobile_ux()
 	await _test_cleanup_checks()
-	if _check(_completed_sections == 13, "all 13 test sections reached their completion sentinel without a runtime abort (%d/13)" % _completed_sections):
-		print("SENTINELS: 13/13 test sections reached their completion sentinel.")
+	if _check(_completed_sections == 15, "all 15 test sections reached their completion sentinel without a runtime abort (%d/15)" % _completed_sections):
+		print("SENTINELS: 15/15 test sections reached their completion sentinel.")
 	_finish()
 
 
@@ -1674,11 +1676,19 @@ func _test_rig() -> void:
 	await _guard_frames(2)
 	# Feed the guard layer an unclamped rotation directly (bypassing the rig's
 	# pre-clamp API) to prove final-pose guardrails actively clamp both LODs.
+	# Stop any landing overlay first: the procedural jump layer legitimately
+	# pre-clamps the combined pose, which would hide the final guardrail pass.
+	player.get_locomotion().force_idle()
+	await _wait_physics(1)
 	var clamps_before := rig.GetTotalClampCount()
-	var over_q := Quaternion(Vector3.RIGHT, deg_to_rad(120.0))
+	# 175 degrees remains unambiguously over-limit regardless of the current
+	# look-at head pose; 120 could compose with look-at down to ~44 degrees of
+	# swing and sit on the 45-degree boundary.
+	var over_q := Quaternion(Vector3.RIGHT, deg_to_rad(175.0))
 	for guard in rig.get_guards():
+		guard.clear_procedural_rotations()
 		guard.set_manual_delta(&"Head", over_q)
-	await _guard_frames(2)
+	await _wait_physics(2)
 	_check(rig.GetTotalClampCount() >= clamps_before + 2, "clamp counter increments when guardrails clamp both LODs (before=%d after=%d)" % [clamps_before, rig.GetTotalClampCount()])
 	for guard in rig.get_guards():
 		var guarded_delta := guard.get_evaluated_delta(&"Head")
@@ -3949,6 +3959,459 @@ func _test_universal_definitions() -> void:
 	player.TeleportTo(player.global_position, 0.0)
 	await _reset_player()
 	_check(player.is_on_floor() and player.get_horizontal_speed() < 0.1 and not rig.is_foot_placement_enabled(), "Main player reset after universal definition test")
+	_section_done()
+
+
+func _test_jump_animation() -> void:
+	_section("Jump anticipation, airborne progression, landing absorption and gait coordination")
+	# --- Pure deterministic pose layer ---
+	var anim := CharacterJumpAnimator.new()
+	_check(not anim.is_active() and anim.get_phase_name() == "inactive", "Jump animator starts inactive")
+	var empty_frame := anim.build_pose_frame()
+	_check((empty_frame.get("rotations", {}) as Dictionary).is_empty(), "Inactive jump animator emits no procedural rotations")
+
+	var launch_speed := sqrt(2.0 * 20.0 * 0.72)
+	var jump_height := 0.72
+	var dt := 1.0 / 60.0
+	anim.notify_jump(launch_speed, jump_height, 0.0, &"stationary", true)
+	_check(anim.is_active() and anim.get_phase() == CharacterJumpAnimator.Phase.ANTICIPATION and anim.get_jump_gait() == &"stationary", "notify_jump enters anticipation immediately for a stationary jump")
+	var anticipation_frame := anim.build_pose_frame()
+	var anticipation_channels: Dictionary = anticipation_frame.get("channels", {}) as Dictionary
+	_check(float(anticipation_channels.get("l_knee", 0.0)) >= 25.0 and float(anticipation_channels.get("r_knee", 0.0)) >= 25.0 and float(anticipation_channels.get("l_thigh", 0.0)) <= -10.0, "Anticipation flexes both knees and hips in a readable preparation crouch")
+	_check(float(anticipation_channels.get("l_arm", 0.0)) > 5.0 and float(anticipation_channels.get("r_arm", 0.0)) > 5.0 and float(anticipation_channels.get("torso_pitch", 0.0)) > 2.0, "Anticipation coordinates arm swing-back and gentle torso lean")
+	_check(anim.get_flight_estimate() > 0.45 and anim.get_apex_estimate() > 0.20 and anim.get_lead_is_left(), "Jump timing estimate derives from launch speed/height and preserves lead leg")
+
+	var phase_order: Array[String] = []
+	var frames_by_phase: Dictionary = {}
+	var vy := launch_speed
+	for i in 30:
+		vy -= 20.0 * dt
+		anim.update(dt, false, vy, &"stationary")
+		var phase_name := anim.get_phase_name()
+		if not phase_order.has(phase_name):
+			phase_order.append(phase_name)
+		# Keep the last frame of each phase: phase transitions are blended across
+		# neighboring pose tables, so the last sample shows the settled pose.
+		frames_by_phase[phase_name] = anim.build_pose_frame()
+	_check(phase_order == ["anticipation", "takeoff", "ascent", "apex", "descent"], "Stationary jump progresses anticipation -> takeoff -> ascent -> apex -> descent (observed %s)" % str(phase_order))
+	var takeoff_channels: Dictionary = (frames_by_phase.get("takeoff", {}) as Dictionary).get("channels", {}) as Dictionary
+	var apex_channels: Dictionary = (frames_by_phase.get("apex", {}) as Dictionary).get("channels", {}) as Dictionary
+	var descent_channels: Dictionary = (frames_by_phase.get("descent", {}) as Dictionary).get("channels", {}) as Dictionary
+	_check(float(takeoff_channels.get("l_knee", 99.0)) <= 15.0 and float(takeoff_channels.get("r_knee", 99.0)) <= 15.0, "Takeoff extends the legs after anticipation")
+	_check(float(takeoff_channels.get("l_arm", 0.0)) <= -70.0 and float(takeoff_channels.get("r_arm", 0.0)) <= -70.0 and float(takeoff_channels.get("l_foot", 0.0)) > 8.0, "Takeoff swings both arms upward and pushes through the ankles")
+	_check(float(apex_channels.get("l_knee", 0.0)) >= 45.0 and float(apex_channels.get("l_thigh", 0.0)) <= -25.0 and float(apex_channels.get("l_arm_out", 0.0)) >= 20.0, "Apex tucks the lead leg with arms out for balance")
+	_check(float(descent_channels.get("l_knee", 0.0)) < float(apex_channels.get("l_knee", 0.0)) and float(descent_channels.get("l_knee", 0.0)) >= 15.0 and float(descent_channels.get("l_foot", 0.0)) < 0.0, "Descent closes the tuck and dorsiflexes feet to prepare for landing")
+	_check(float(descent_channels.get("torso_pitch", 0.0)) > float(takeoff_channels.get("torso_pitch", 0.0)), "Descent adds more forward torso preparation than takeoff")
+	for phase_key in ["takeoff", "ascent", "apex", "descent"]:
+		var frame: Dictionary = frames_by_phase.get(phase_key, {}) as Dictionary
+		var rotations: Dictionary = frame.get("rotations", {}) as Dictionary
+		_check(rotations.has(&"thigh_left") and rotations.has(&"shin_left") and rotations.has(&"upper_arm_left") and rotations.has(&"ribcage") and float(frame.get("weight", 0.0)) > 0.2, "Phase '%s' emits mapped procedural rotations with blended weight" % phase_key)
+
+	# Landing: continuous contact, flexion/absorption peak, then recovery to neutral.
+	var pre_landing := anim.build_pose_frame()
+	anim.notify_landed(8.5, &"hard")
+	_check(anim.is_active() and anim.is_landing() and anim.get_phase() == CharacterJumpAnimator.Phase.LANDING and anim.get_landing_kind() == &"hard" and anim.get_landing_intensity() >= 0.8, "Hard landing enters landing state with amplified intensity")
+	var landing_start := anim.build_pose_frame()
+	var landing_start_channels: Dictionary = landing_start.get("channels", {}) as Dictionary
+	var pre_channels: Dictionary = pre_landing.get("channels", {}) as Dictionary
+	_check_close(float(landing_start_channels.get("l_knee", 0.0)), float(pre_channels.get("l_knee", 0.0)), 2.5, "Landing entry preserves continuous knee pose from descent (no snap)")
+	var start_knee := float(landing_start_channels.get("l_knee", 0.0))
+	var max_knee := start_knee
+	var max_torso := float(landing_start_channels.get("torso_pitch", 0.0))
+	var landing_elbow_at_contact := float(landing_start_channels.get("l_elbow", 0.0))
+	var max_landing_elbow := landing_elbow_at_contact
+	var landing_phase_order: Array[String] = []
+	var last_landing_channels: Dictionary = {}
+	for i in 80:
+		anim.update(dt, true, 0.0, &"stationary")
+		if not anim.is_active():
+			break
+		var phase_name := anim.get_phase_name()
+		if not landing_phase_order.has(phase_name):
+			landing_phase_order.append(phase_name)
+		var frame := anim.build_pose_frame()
+		var channels: Dictionary = frame.get("channels", {}) as Dictionary
+		last_landing_channels = channels
+		max_knee = maxf(max_knee, float(channels.get("l_knee", 0.0)))
+		max_torso = maxf(max_torso, float(channels.get("torso_pitch", 0.0)))
+		max_landing_elbow = minf(max_landing_elbow, float(channels.get("l_elbow", 0.0)))
+	_check(landing_phase_order == ["landing", "recovery"], "Landing plays flexion/absorption then recovery before finishing (observed %s)" % str(landing_phase_order))
+	_check(max_knee >= start_knee + 18.0 and max_torso >= 8.0, "Landing deepens knee flexion and torso lean to absorb hard impact")
+	_check(max_landing_elbow <= landing_elbow_at_contact - 8.0, "Landing coordinates elbow flexion with leg absorption")
+	_check(not last_landing_channels.is_empty() and float(last_landing_channels.get("l_knee", 99.0)) < start_knee * 0.5 and float(last_landing_channels.get("torso_pitch", 99.0)) < max_torso * 0.5, "Landing recovery blends back toward neutral before ending")
+	_check(not anim.is_active() and anim.get_phase_name() == "inactive" and (anim.build_pose_frame().get("rotations", {}) as Dictionary).is_empty(), "Jump animator returns to inactive neutral after recovery")
+
+	var soft_anim := CharacterJumpAnimator.new()
+	soft_anim.notify_landed(1.0, &"soft")
+	var hard_anim := CharacterJumpAnimator.new()
+	hard_anim.notify_landed(8.5, &"hard")
+	_check(soft_anim.get_landing_intensity() < hard_anim.get_landing_intensity() and float(soft_anim.get_diagnostics().get("landing_total", 0.0)) < float(hard_anim.get_diagnostics().get("landing_total", 0.0)), "Soft landings use lighter, shorter recovery than hard landings")
+	var capped_anim := CharacterJumpAnimator.new()
+	capped_anim.notify_landed(8.5, &"hard", -1.0, &"", 0.15)
+	_check(float(capped_anim.get_diagnostics().get("landing_total", 1.0)) <= 0.1501, "Authored landing clip length caps procedural landing recovery")
+
+	# Gait-specific jump poses: stationary, walk, run and sprint stay distinct.
+	var gait_expectations: Array[Dictionary] = [
+		{"gait": &"stationary", "speed": 0.0, "min_r_knee": 25.0, "max_r_knee": 35.0},
+		{"gait": &"walk", "speed": 1.2, "min_r_knee": 38.0, "max_r_knee": 48.0},
+		{"gait": &"run", "speed": 3.2, "min_r_knee": 80.0, "max_r_knee": 95.0},
+		{"gait": &"sprint", "speed": 4.8, "min_r_knee": 94.0, "max_r_knee": 110.0},
+	]
+	var apex_r_knees: Array[float] = []
+	var apex_torso_pitches: Array[float] = []
+	var gait_animator := CharacterJumpAnimator.new()
+	for spec in gait_expectations:
+		var gait: StringName = spec["gait"] as StringName
+		var speed := float(spec["speed"])
+		gait_animator.notify_jump(launch_speed, jump_height, speed, gait, true)
+		_check(gait_animator.get_jump_gait() == gait, "Jump gait '%s' is classified and stored" % String(gait))
+		var gait_vy := launch_speed
+		for i in 16:
+			gait_vy -= 20.0 * dt
+			gait_animator.update(dt, false, gait_vy, gait)
+		var gait_frame := gait_animator.build_pose_frame()
+		var gait_channels: Dictionary = gait_frame.get("channels", {}) as Dictionary
+		var r_knee := float(gait_channels.get("r_knee", 0.0))
+		apex_r_knees.append(r_knee)
+		apex_torso_pitches.append(float(gait_channels.get("torso_pitch", 0.0)))
+		_check(r_knee >= float(spec["min_r_knee"]) and r_knee <= float(spec["max_r_knee"]), "Gait '%s' apex pose matches its authored trailing-leg flexion" % String(gait))
+	_check(apex_r_knees[0] < apex_r_knees[1] and apex_r_knees[1] < apex_r_knees[2] and apex_r_knees[2] < apex_r_knees[3], "Stationary/walk/run/sprint jumps intensify leg tuck progressively")
+	_check(apex_torso_pitches[0] < apex_torso_pitches[1] and apex_torso_pitches[1] < apex_torso_pitches[2] and apex_torso_pitches[2] < apex_torso_pitches[3], "Stationary/walk/run/sprint jumps lean progressively with speed")
+	_check(CharacterJumpAnimator.normalize_gait(&"walk", 0.0) == &"stationary" and CharacterJumpAnimator.normalize_gait(&"run", 0.1) == &"stationary", "Near-zero-speed locomotion normalizes to a stationary jump")
+	var left_lead := CharacterJumpAnimator.new()
+	left_lead.notify_jump(launch_speed, jump_height, 3.2, &"run", true)
+	var right_lead := CharacterJumpAnimator.new()
+	right_lead.notify_jump(launch_speed, jump_height, 3.2, &"run", false)
+	var mirror_vy := launch_speed
+	for i in 16:
+		mirror_vy -= 20.0 * dt
+		left_lead.update(dt, false, mirror_vy, &"run")
+		right_lead.update(dt, false, mirror_vy, &"run")
+	var left_channels: Dictionary = left_lead.build_pose_frame().get("channels", {}) as Dictionary
+	var right_channels: Dictionary = right_lead.build_pose_frame().get("channels", {}) as Dictionary
+	_check_close(float(left_channels.get("l_thigh", 0.0)), float(right_channels.get("r_thigh", 0.0)), 0.01, "Right-lead jump mirrors left-lead thigh angles")
+	_check_close(float(left_channels.get("l_knee", 0.0)), float(right_channels.get("r_knee", 0.0)), 0.01, "Right-lead jump mirrors left-lead knee angles")
+	_check(not right_lead.get_lead_is_left() and float(left_channels.get("l_thigh", 0.0)) != float(left_channels.get("r_thigh", 0.0)), "Lead-leg selection visibly swaps asymmetry")
+	var fall_animator := CharacterJumpAnimator.new()
+	fall_animator.notify_fall(-7.0, 1.5, &"walk", true)
+	fall_animator.update(dt, false, -7.0, &"walk")
+	var fall_frame := fall_animator.build_pose_frame()
+	var fall_channels: Dictionary = fall_frame.get("channels", {}) as Dictionary
+	_check(bool(fall_frame.get("fall_only", false)) and fall_animator.get_phase_name() == "descent" and float(fall_channels.get("l_foot", 1.0)) < 0.0, "Ledge/fall entry starts directly in descent preparation with feet ready")
+
+	# --- Live Rosalie jump: procedural fallback drives the real rig ---
+	await _reset_player()
+	player.Stop()
+	rig.ResetPose()
+	await _wait_physics(4)
+	var live_loco := player.get_locomotion()
+	var live_rig := player.get_model_pivot()
+	_check(live_loco != null and live_rig != null and player.is_on_floor(), "Rosalie is grounded and ready for live jump validation")
+	_expect(player.Jump(), CharacterCommandResult.Status.ACCEPTED, &"jumped", "Rosalie accepts a stationary jump")
+	var immediate_diag := live_loco.get_jump_diagnostics()
+	_check(bool(immediate_diag.get("active", false)) and String(immediate_diag.get("phase", "")) == "anticipation" and String(immediate_diag.get("jump_gait", "")) == "stationary", "Jump command starts anticipation immediately on the same tick")
+	_check(is_equal_approx(float(immediate_diag.get("overlay_scale", 0.0)), 1.0), "Rosalie procedural jump overlay uses full amplitude without authored air clips")
+	var live_phases: Array[String] = []
+	var saw_idle_airborne := false
+	var saw_live_overlay := false
+	var saw_air_clip := false
+	for i in 150:
+		await physics_frame
+		var diag := live_loco.get_jump_diagnostics()
+		var phase_name := String(diag.get("phase", ""))
+		if not live_phases.has(phase_name):
+			live_phases.append(phase_name)
+		if live_loco.get_state_name() == "AIR":
+			if live_loco.get_current_animation() == &"Idle":
+				saw_idle_airborne = true
+			if live_loco.get_current_animation() == &"Jump":
+				saw_air_clip = true
+			var bones := live_rig.GetProceduralJumpPoseBones()
+			if not bones.is_empty():
+				saw_live_overlay = true
+		if phase_name == "inactive" and i > 4:
+			break
+	_check(live_phases == ["anticipation", "takeoff", "ascent", "apex", "descent", "landing", "recovery", "inactive"], "Rosalie live jump traverses every lifecycle phase (observed %s)" % str(live_phases))
+	_check(saw_idle_airborne and not saw_air_clip, "Rosalie keeps its Idle fallback clip while airborne and adds procedural jump pose")
+	_check(saw_live_overlay and live_rig.GetProceduralJumpPoseBones().is_empty(), "Procedural jump rotations are applied during flight and cleared after recovery")
+	await _wait_physics(4)
+	_check(player.is_on_floor() and live_loco.get_state_name() == "IDLE" and live_loco.get_current_animation() == &"Idle", "Rosalie recovers to grounded Idle after jumping")
+	_check(live_rig.GetJointViolations().is_empty() and live_rig.GetTotalClampCount() == 0, "Stationary procedural jump stays clean under Rosalie anatomical guardrails")
+
+	# --- Live running jump: gait classification, continuation and detached-foot safety ---
+	await _reset_player()
+	rig.ResetPose()
+	await _wait_physics(4)
+	_expect(player.MoveWithGait(Vector3(1, 0, 0), &"run", 1.0), CharacterCommandResult.Status.ACCEPTED, &"move", "Rosalie starts a run before jumping")
+	var reached_run_speed := await _wait_until(func() -> bool: return player.get_horizontal_speed() > default_config.walk_speed * 1.5 and live_loco.get_state_name() == "MOVE", 100)
+	_check(reached_run_speed, "Rosalie reaches running speed and MOVE state")
+	await _wait_physics(4)
+	_expect(player.Jump(), CharacterCommandResult.Status.ACCEPTED, &"jumped", "Rosalie accepts a running jump")
+	var run_diag := live_loco.get_jump_diagnostics()
+	_check(String(run_diag.get("jump_gait", "")) == "run", "Live running jump classifies as run gait")
+	var run_phases: Array[String] = []
+	for i in 160:
+		await physics_frame
+		var diag := live_loco.get_jump_diagnostics()
+		var phase_name := String(diag.get("phase", ""))
+		if not run_phases.has(phase_name):
+			run_phases.append(phase_name)
+		if phase_name == "inactive" and i > 4:
+			break
+	_check(run_phases.has("takeoff") and run_phases.has("apex") and run_phases.has("landing") and run_phases.has("recovery"), "Running jump uses coordinated takeoff/apex/landing/recovery poses")
+	_check(live_loco.get_state_name() == "MOVE" and live_loco.get_current_animation() == &"Walk", "Rosalie running jump resumes the Walk-based run cycle after landing")
+	_check(live_rig.GetJointViolations().is_empty() and live_rig.GetTotalClampCount() == 0, "Running/landing procedural jump passes Rosalie guardrails including detached IK foot controls (violations=%s clamps=%d)" % [str(live_rig.GetJointViolations()), live_rig.GetTotalClampCount()])
+	player.Stop()
+	await _wait_physics(8)
+	rig.ResetPose()
+	await _wait_physics(4)
+	_section_done()
+
+
+func _test_selector_and_mobile_ux() -> void:
+	_section("Mobile character selector, live switching, customization refresh and compact landscape UX")
+	await _reset_player()
+	app.ResetAppearance()
+	ui.call("_set_ui_visible", true)
+	if ui.is_panel_collapsed():
+		_press_ui("ButtonExpandPanel", "expand panel before selector tests")
+	await _wait_process(3)
+	var builtin_switcher := playground.get_character_switcher()
+	var builtin_scout := playground.get_scout_character()
+	_check(builtin_switcher != null, "Playground owns a built-in character switcher")
+	if builtin_switcher == null or builtin_scout == null:
+		_section_done()
+		return
+	_check(builtin_switcher.get_character_ids() == ["rosalie_blackwood", "scout_mannequin"], "Built-in switcher registers Rosalie and Scout")
+	_check(builtin_switcher.get_active_character() == player and playground.get_player() == player, "Rosalie is the initial active character")
+	_check(builtin_scout.name == &"ScoutCharacter" and not builtin_scout.visible and builtin_scout.process_mode == Node.PROCESS_MODE_DISABLED and builtin_scout.collision_layer == 0, "Built-in Scout starts hidden, disabled and non-colliding")
+
+	var selector := ui.get_root().get_node_or_null("CharacterSelectorBar") as CharacterSelectorBar
+	_check(selector != null and selector.get_bound_switcher() == builtin_switcher, "Visible CharacterSelectorBar binds to the built-in switcher")
+	if selector == null:
+		_section_done()
+		return
+	var selector_buttons := selector.get_selector_buttons()
+	var rosalie_button := selector.get_character_button("rosalie_blackwood")
+	var scout_button := selector.get_character_button("scout_mannequin")
+	_check(selector_buttons.size() == 2 and rosalie_button != null and scout_button != null, "Selector exposes Rosalie and Scout buttons by character id")
+	_check(rosalie_button != null and rosalie_button.tooltip_text.contains("Rosalie") and scout_button != null and scout_button.tooltip_text.contains("Scout"), "Selector buttons carry character names and tooltips")
+	_check(rosalie_button != null and rosalie_button.icon != null and scout_button != null and scout_button.icon != null, "Selector buttons include generated portrait preview badges")
+	_check(rosalie_button != null and rosalie_button.text.begins_with("●") and rosalie_button.button_pressed and scout_button != null and not scout_button.button_pressed, "Selector clearly marks the active Rosalie button")
+	_check(rosalie_button != null and rosalie_button.custom_minimum_size.y >= 48.0 and scout_button != null and scout_button.custom_minimum_size.y >= 48.0, "Selector buttons keep at least 48dp touch height")
+	_check(rosalie_button != null and rosalie_button.text.contains("Rosalie") and scout_button != null and scout_button.text.contains("Scout"), "Selector buttons show readable character names")
+
+	var selector_rect := selector.get_global_rect()
+	var panel_rect := ui.get_panel().get_global_rect()
+	var top_bar_control := _ui_find("TopBar") as Control
+	var top_bar_rect := top_bar_control.get_global_rect() if top_bar_control != null else Rect2()
+	var viewport_rect := root.get_visible_rect()
+	_check(viewport_rect.encloses(selector_rect) and selector_rect.position.y >= top_bar_rect.end.y - 0.5, "Selector sits inside the viewport directly below the top bar")
+	_check(not selector_rect.intersects(panel_rect), "Selector and controls panel do not overlap")
+	_check(ui.is_screen_point_blocked(selector_rect.get_center()), "Visible selector blocks gameplay touches over its area")
+	_check(not ui.is_screen_point_blocked(touch.get_joystick_center()) and not ui.is_screen_point_blocked(touch.get_button_center(&"jump")), "Selector layout leaves joystick and jump controls accessible")
+
+	# Static responsive/compact layout matrix, including a 640x360 landscape phone.
+	var portrait_screen := Vector2(360.0, 640.0)
+	var portrait_layout := CharacterPlaygroundUI.compute_layout(portrait_screen, Rect2(Vector2.ZERO, portrait_screen), CharacterTouchControls.compute_layout(portrait_screen, Rect2(Vector2.ZERO, portrait_screen)))
+	var portrait_top: Rect2 = portrait_layout.get("top_bar", Rect2()) as Rect2
+	var portrait_selector: Rect2 = portrait_layout.get("selector", Rect2()) as Rect2
+	var portrait_panel: Rect2 = portrait_layout.get("panel", Rect2()) as Rect2
+	_check(portrait_selector.size.x >= 300.0 and portrait_selector.position.y >= portrait_top.end.y and portrait_selector.end.x <= portrait_screen.x - 8.0, "Portrait selector spans a safe-area row below the top bar")
+	_check(portrait_panel.position.y >= portrait_selector.end.y + 4.0 and portrait_panel.size.x >= 300.0 and portrait_panel.end.x <= portrait_screen.x - 8.0, "Portrait controls panel moves below the selector without losing usable width")
+	var small_screen := Vector2(640.0, 360.0)
+	var small_touch := CharacterTouchControls.compute_layout(small_screen, Rect2(Vector2.ZERO, small_screen))
+	var small_layout := CharacterPlaygroundUI.compute_layout(small_screen, Rect2(Vector2.ZERO, small_screen), small_touch)
+	var small_top: Rect2 = small_layout.get("top_bar", Rect2()) as Rect2
+	var small_selector: Rect2 = small_layout.get("selector", Rect2()) as Rect2
+	var small_panel: Rect2 = small_layout.get("panel", Rect2()) as Rect2
+	var small_inspect: Rect2 = small_layout.get("inspection_bar", Rect2()) as Rect2
+	var small_jump_center: Vector2 = small_touch.get("jump_center", Vector2.ZERO) as Vector2
+	var small_button_radius := float(small_touch.get("button_radius", 0.0))
+	_check(bool(small_layout.get("compact_landscape", false)) and small_top.size.y <= 54.0, "640x360 landscape activates compact mode with a slimmer top bar")
+	_check(small_selector.size.x >= 260.0 and small_selector.end.x <= small_panel.position.x - 4.0 and small_selector.size.y >= 60.0, "Small-landscape selector sits beside, not over, the controls panel")
+	_check(not small_selector.intersects(small_panel) and not small_panel.intersects(small_top) and Rect2(Vector2.ZERO, small_screen).encloses(small_top) and Rect2(Vector2.ZERO, small_screen).encloses(small_selector) and Rect2(Vector2.ZERO, small_screen).encloses(small_panel), "Small-landscape HUD rects stay inside the screen and non-overlapping")
+	_check(small_panel.size.x <= small_screen.x * 0.45 + 0.1 and small_panel.size.x >= 250.0, "Small-landscape panel is capped near 44% width so the character stays visible")
+	_check(small_panel.end.y <= small_jump_center.y - small_button_radius - 8.0 and small_panel.size.y >= 120.0, "Small-landscape panel height avoids the jump touch button while keeping a usable drawer")
+	var compact_scroll_estimate := small_panel.size.y - 12.0 - 48.0 - 6.0
+	_check(compact_scroll_estimate >= 60.0, "Small-landscape panel reserves at least 60px of scrollable content after compact category navigation")
+	_check(small_inspect.size.x <= 320.0 and small_inspect.size.y <= 56.0, "Small-landscape inspection bar uses compact dimensions")
+	_check(not bool(small_layout.get("top_title_visible", true)), "Small-landscape hides the wide title to preserve room")
+	var safe_small := Rect2(24.0, 0.0, 592.0, 360.0)
+	var safe_small_layout := CharacterPlaygroundUI.compute_layout(small_screen, safe_small, CharacterTouchControls.compute_layout(small_screen, safe_small))
+	var safe_small_selector: Rect2 = safe_small_layout.get("selector", Rect2()) as Rect2
+	var safe_small_panel: Rect2 = safe_small_layout.get("panel", Rect2()) as Rect2
+	_check(safe_small.encloses(safe_small_selector) and safe_small.encloses(safe_small_panel) and not safe_small_selector.intersects(safe_small_panel), "Small-landscape selector/panel remain inside notched safe area without overlap")
+	var wide_screen := Vector2(1280.0, 720.0)
+	var wide_layout := CharacterPlaygroundUI.compute_layout(wide_screen, Rect2(Vector2.ZERO, wide_screen), CharacterTouchControls.compute_layout(wide_screen, Rect2(Vector2.ZERO, wide_screen)))
+	var wide_selector: Rect2 = wide_layout.get("selector", Rect2()) as Rect2
+	var wide_panel: Rect2 = wide_layout.get("panel", Rect2()) as Rect2
+	_check(not bool(wide_layout.get("compact_landscape", true)) and not wide_selector.intersects(wide_panel) and wide_selector.position.x < wide_panel.position.x, "Wide landscape places selector to the left of the drawer")
+
+	# Compact UI mode: category navigation and compact close/expand controls.
+	ui.call("_set_compact_landscape", true)
+	await _wait_process(1)
+	var compact_row := _ui_find("CompactCategoryRow") as HBoxContainer
+	var category_option := _ui_find("CategoryOption") as OptionButton
+	var compact_close := _ui_find("ButtonCollapsePanelCompact") as Button
+	var tab_flow := _ui_find("TabButtons") as GridContainer
+	var result_banner := _ui_find("ResultBanner") as Label
+	_check(compact_row != null and compact_row.visible and category_option != null and category_option.item_count == CharacterPlaygroundUI.TAB_IDS.size(), "Compact mode shows a category dropdown containing all seven tabs")
+	_check(category_option != null and category_option.custom_minimum_size.y >= 48.0 and compact_close != null and compact_close.custom_minimum_size.y >= 48.0, "Compact category and close controls meet 48dp touch targets")
+	_check(tab_flow != null and not tab_flow.visible and result_banner != null and not result_banner.visible, "Compact mode hides the tab grid and result banner to preserve scroll room")
+	_check(ui.get_panel().get_theme_stylebox("panel").content_margin_top <= 8.0 and (_ui_find("TopBar") as Control).get_theme_stylebox("panel").content_margin_top <= 4.0, "Compact mode tightens panel/top-bar padding")
+	_check(selector.get_character_button("rosalie_blackwood").custom_minimum_size.y >= 48.0 and selector.get_character_button("rosalie_blackwood").custom_minimum_size.x <= 148.0, "Compact selector buttons stay 48dp tall with slimmer width")
+	if category_option != null:
+		var camera_tab_index := CharacterPlaygroundUI.TAB_IDS.find(&"camera")
+		category_option.select(camera_tab_index)
+		category_option.item_selected.emit(camera_tab_index)
+		await _wait_process(2)
+		_check(ui.get_active_tab() == &"camera", "Selecting a compact category activates its tab content")
+	if compact_close != null:
+		compact_close.emit_signal("pressed")
+		await _wait_process(1)
+		_check(ui.is_panel_collapsed() and selector.visible, "Compact close button collapses the panel while keeping the selector available")
+		_press_ui("ButtonExpandPanel", "reopen panel after compact close")
+		await _wait_process(1)
+		_check(not ui.is_panel_collapsed() and ui.get_panel().visible, "Compact panel reopens from Open Controls")
+	ui.call("_set_compact_landscape", false)
+	ui.call("_show_tab", &"customize")
+	await _wait_process(2)
+	var restored_tabs := _ui_find("TabButtons") as GridContainer
+	var restored_banner := _ui_find("ResultBanner") as Label
+	var restored_compact_row := _ui_find("CompactCategoryRow") as HBoxContainer
+	_check(restored_tabs != null and restored_tabs.visible and restored_banner != null and restored_banner.visible, "Leaving compact mode restores tab grid and result banner")
+	_check(restored_compact_row != null and not restored_compact_row.visible, "Leaving compact mode hides the compact category row")
+
+	# Swipe across the selector must scroll/ignore, never switch or orbit.
+	var pre_swipe_active := builtin_switcher.get_active_character()
+	var pre_swipe_pos := player.global_position
+	var pre_swipe_yaw := cam.GetYawDegrees()
+	var swipe_start := selector_rect.position + Vector2(selector_rect.size.x * 0.72, selector_rect.size.y * 0.5)
+	await _ui_drag_touch(swipe_start, 31, Vector2(-16, 0), 5)
+	_check(builtin_switcher.get_active_character() == pre_swipe_active and selector.get_active_character_id() == "rosalie_blackwood", "Horizontal swipe across selector does not trigger character switching")
+	_check(player.global_position.distance_to(pre_swipe_pos) < 0.02 and is_equal_approx(cam.GetYawDegrees(), pre_swipe_yaw) and not touch.get_camera_touch_indices().has(31), "Selector swipe does not leak into camera orbit or player motion")
+	_check(is_instance_valid(selector) and ui.get_root().get_node_or_null("CharacterSelectorBar") == selector, "Ignored selector swipe does not rebuild the UI")
+
+	# Modify Rosalie customization, remember transform, then switch via button.
+	_set_ui_slider("BodyParam_height", 1.08, "height before switch")
+	await _guard_frames(1)
+	var custom_slider := _ui_find("BodyParam_height") as HSlider
+	_check(custom_slider != null and is_equal_approx(float(custom_slider.value), 1.08) and is_equal_approx(float(app.get_body_parameters().get("height", 1.0)), 1.08), "Customization slider reflects modified Rosalie body height before switching")
+	player.TeleportTo(Vector3(1.25, 0.05, -2.5), 37.0)
+	player.Stop()
+	await _wait_physics(8)
+	var switch_pos := player.global_position
+	var switch_yaw := player.get_facing_yaw_degrees()
+	_check(player.is_on_floor() and absf(wrapf(switch_yaw, -180.0, 180.0) - 37.0) < 1.0, "Rosalie settles at the chosen pre-switch transform")
+	var old_root := ui.get_root()
+	var old_root_id := old_root.get_instance_id()
+	var rosalie_camera := player.get_camera_rig().GetCamera()
+	_check(rosalie_button != null, "Rosalie selector button exists before switching")
+	if rosalie_button == null or scout_button == null:
+		_section_done()
+		return
+	scout_button.emit_signal("pressed")
+	await _wait_process(3)
+	await _wait_physics(5)
+	_check(builtin_switcher.get_active_character() == builtin_scout and playground.get_player() == builtin_scout, "Pressing Scout button switches the active stack without restart")
+	_check(ui.get_root() != old_root and ui.get_root().get_instance_id() != old_root_id and is_instance_valid(ui.get_root()), "Switching rebuilds the UI root in place without reloading the scene")
+	_check(not player.visible and player.process_mode == Node.PROCESS_MODE_DISABLED and player.collision_layer == 0 and not driver.enabled and not touch.enabled, "Inactive Rosalie stack is hidden, disabled and non-colliding after switching")
+	var scout_driver := builtin_scout.get_node_or_null("InputDriver") as CharacterInputDriver
+	var scout_touch := builtin_scout.get_node_or_null("TouchLayer/TouchControls") as CharacterTouchControls
+	var scout_camera := builtin_scout.get_camera_rig().GetCamera()
+	_check(builtin_scout.visible and builtin_scout.process_mode != Node.PROCESS_MODE_DISABLED and builtin_scout.collision_layer != 0 and scout_driver != null and scout_driver.enabled, "Active Scout stack is visible, colliding and receives input")
+	_check(scout_touch != null and scout_touch.enabled and scout_touch.visible and scout_camera != null and scout_camera.current and rosalie_camera != null and not rosalie_camera.current, "Active Scout touch layer and camera take over cleanly from Rosalie")
+	var scout_pos := builtin_scout.global_position
+	var scout_yaw := builtin_scout.get_facing_yaw_degrees()
+	_check(absf(scout_pos.x - switch_pos.x) < 0.08 and absf(scout_pos.z - switch_pos.z) < 0.08, "Switching preserves horizontal world position")
+	_check(absf(wrapf(scout_yaw - switch_yaw, -180.0, 180.0)) < 1.0, "Switching preserves logical facing yaw")
+	_check(builtin_scout.is_on_floor(), "Switched Scout settles onto the floor at the preserved location")
+
+	var rebuilt_selector := ui.get_root().get_node_or_null("CharacterSelectorBar") as CharacterSelectorBar
+	var rebuilt_rosalie_button := rebuilt_selector.get_character_button("rosalie_blackwood") if rebuilt_selector != null else null
+	var rebuilt_scout_button := rebuilt_selector.get_character_button("scout_mannequin") if rebuilt_selector != null else null
+	_check(rebuilt_selector != null and rebuilt_selector.get_active_character_id() == "scout_mannequin", "Rebuilt selector reports Scout as active")
+	_check(rebuilt_scout_button != null and rebuilt_scout_button.button_pressed and rebuilt_scout_button.text.begins_with("●") and rebuilt_rosalie_button != null and not rebuilt_rosalie_button.button_pressed, "Rebuilt selector button highlights Scout and clears Rosalie highlight")
+	_check(ui.get_active_tab() == &"customize", "Active customization tab survives character switching")
+	var scout_summary := ui.get_root().find_child("CustomizeSummary", true, false) as Label
+	_check(scout_summary != null and scout_summary.text.contains("Scout") and ui.get_root().find_child("CustomizeUnavailable", true, false) != null, "Customization panel refreshes to explain Scout has no authored appearance controls")
+	_check(ui.get_root().find_child("ButtonPreset_default", true, false) == null and ui.get_root().find_child("BodyParam_height", true, false) == null, "Stale Rosalie appearance controls are removed while Scout is active")
+	_check(ui.is_screen_point_blocked(rebuilt_selector.get_global_rect().get_center()) if rebuilt_selector != null else false, "Rebuilt selector blocks gameplay touches in its new layout")
+
+	# Scout authored-clip jump through the built-in switched stack.
+	var scout_loco := builtin_scout.get_locomotion()
+	var scout_rig := builtin_scout.get_model_pivot()
+	scout_rig.ResetPose()
+	builtin_scout.Stop()
+	await _wait_physics(4)
+	_check(scout_loco.has_authored_jump_clip(), "Switched Scout exposes its authored jump clip")
+	_expect(builtin_scout.Jump(), CharacterCommandResult.Status.ACCEPTED, &"jumped", "Switched Scout accepts a jump")
+	var scout_jump_start := scout_loco.get_jump_diagnostics()
+	_check(is_equal_approx(float(scout_jump_start.get("overlay_scale", 0.0)), 0.65), "Authored Scout jump reduces procedural overlay amplitude to 0.65")
+	var scout_phases: Array[String] = []
+	var scout_authored_air := false
+	var scout_overlay_seen := false
+	for i in 150:
+		await physics_frame
+		var diag := scout_loco.get_jump_diagnostics()
+		var phase_name := String(diag.get("phase", ""))
+		if not scout_phases.has(phase_name):
+			scout_phases.append(phase_name)
+		if scout_loco.get_state_name() == "AIR" and scout_loco.get_current_animation() == &"Scout_Jump":
+			scout_authored_air = true
+			if not scout_rig.GetProceduralJumpPoseBones().is_empty():
+				scout_overlay_seen = true
+		if phase_name == "inactive" and i > 4:
+			break
+	_check(scout_authored_air and scout_overlay_seen, "Scout airborne phase uses authored Scout_Jump plus scaled procedural overlay")
+	_check(scout_phases.has("takeoff") and scout_phases.has("apex") and scout_phases.has("landing") and scout_phases.has("recovery") and scout_phases.has("inactive"), "Switched Scout jump follows full procedural lifecycle around authored clips")
+	await _wait_physics(3)
+	_check(scout_loco.get_current_animation() == &"Scout_Idle" and scout_rig.GetJointViolations().is_empty() and scout_rig.GetTotalClampCount() == 0, "Scout authored jump and landing transition return cleanly inside auto-axis guardrails")
+
+	# Switch back to Rosalie: customization state and controls refresh.
+	if rebuilt_selector != null:
+		_expect(rebuilt_selector.select_character(player), CharacterCommandResult.Status.ACCEPTED, &"character_activated", "Selector switches back to Rosalie")
+	await _wait_process(3)
+	await _wait_physics(5)
+	_check(builtin_switcher.get_active_character() == player and playground.get_player() == player, "Rosalie becomes active again without restarting")
+	_check(player.visible and player.process_mode != Node.PROCESS_MODE_DISABLED and driver.enabled and touch.enabled and player.collision_layer != 0, "Reactivated Rosalie stack restores visibility, collision and input")
+	_check(not builtin_scout.visible and builtin_scout.process_mode == Node.PROCESS_MODE_DISABLED and scout_driver != null and not scout_driver.enabled and not builtin_scout.get_camera_rig().GetCamera().current, "Scout stack deactivates again after switching back")
+	_check(player.get_camera_rig().GetCamera().current and player.is_on_floor(), "Rosalie camera and grounded state restore on switch back")
+	var back_pos := player.global_position
+	var back_yaw := player.get_facing_yaw_degrees()
+	_check(absf(back_pos.x - scout_pos.x) < 0.08 and absf(back_pos.z - scout_pos.z) < 0.08 and absf(wrapf(back_yaw - scout_yaw, -180.0, 180.0)) < 1.0, "Switching back preserves Scout's transferred position and facing")
+	var final_selector := ui.get_root().get_node_or_null("CharacterSelectorBar") as CharacterSelectorBar
+	_check(final_selector != null and final_selector.get_active_character_id() == "rosalie_blackwood" and final_selector.get_character_button("rosalie_blackwood") != null and final_selector.get_character_button("rosalie_blackwood").button_pressed, "Selector marks Rosalie active after switching back")
+	var refreshed_summary := ui.get_root().find_child("CustomizeSummary", true, false) as Label
+	var refreshed_slider := ui.get_root().find_child("BodyParam_height", true, false) as HSlider
+	_check(refreshed_summary != null and refreshed_summary.text.contains("Look:") and refreshed_summary.text.contains("1.08") and ui.get_root().find_child("CustomizeUnavailable", true, false) == null, "Customization panel refreshes back to Rosalie appearance controls")
+	_check(refreshed_slider != null and is_equal_approx(float(refreshed_slider.value), 1.08), "Rebuilt Rosalie customization control preserves the modified height value")
+	_check(ui.get_root().find_child("ButtonPreset_default", true, false) != null and refreshed_slider.custom_minimum_size.y >= 48.0, "Rosalie presets and 48dp customization sliders return after switching back")
+	_check(ui.get_active_tab() == &"customize", "Customization tab remains selected across round-trip switching")
+
+	# Extensible registration: a new imported character appears automatically and unregisters cleanly.
+	var scout_def := load("res://data/characters/scout_mannequin.tres") as CharacterDefinition
+	var imported_def := scout_def.sanitized_copy()
+	imported_def.character_id = &"imported_test"
+	imported_def.display_name = "Imported Test"
+	var imported := builtin_switcher.spawn_character(playground, load("res://scenes/player_character.tscn") as PackedScene, imported_def, world.get_spawn_position(), 0.0)
+	_check(imported != null and builtin_switcher.get_character_ids().has("imported_test"), "Built-in switcher accepts a dynamically imported character definition")
+	await _wait_process(2)
+	var imported_button := final_selector.get_character_button("imported_test") if final_selector != null else null
+	_check(imported_button != null and imported_button.icon != null and imported_button.text.contains("Imported") and not imported_button.button_pressed and imported_button.custom_minimum_size.y >= 48.0, "Selector automatically adds an inactive button with portrait badge for an imported character")
+	_expect(builtin_switcher.unregister_character(imported), CharacterCommandResult.Status.ACCEPTED, &"character_unregistered", "Imported character unregisters from switcher")
+	await _wait_process(1)
+	_check(final_selector != null and final_selector.get_character_button("imported_test") == null and final_selector.get_selector_buttons().size() == 2, "Unregistered imported character disappears from selector")
+	playground.remove_child(imported)
+	imported.free()
+	_check(builtin_switcher.get_active_character() == player, "Unregistering an inactive imported character leaves Rosalie active")
+
+	app.ResetAppearance()
+	await _guard_frames(1)
+	ui.call("_show_tab", &"movement")
+	await _reset_player()
+	await _wait_process(2)
 	_section_done()
 
 

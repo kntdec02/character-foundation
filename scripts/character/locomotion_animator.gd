@@ -63,12 +63,23 @@ var _move_clip: StringName = &""
 var _run_clip_reference_speed: float = 2.6
 var _sprint_clip_reference_speed: float = 3.8
 var _definition_id: StringName = &""
+var _walk_speed: float = 1.4
+var _run_speed: float = 3.2
+var _sprint_speed: float = 4.8
+var _jump_animator: CharacterJumpAnimator
+var _last_vertical_velocity: float = 0.0
+var _jump_counter: int = 0
+var _landing_authored_clip_active: bool = false
+const AUTHORED_AIR_OVERLAY_SCALE: float = 0.65
+const AUTHORED_LANDING_OVERLAY_SCALE: float = 0.0
 
 
 func setup(rig: CharacterRig, definition: CharacterDefinition = null) -> CharacterCommandResult:
 	if rig == null:
 		return CharacterCommandResult.blocked(&"rig_missing", "LocomotionAnimator requires a CharacterRig.")
 	_rig = rig
+	_jump_animator = CharacterJumpAnimator.new()
+	_landing_authored_clip_active = false
 	_animation_player = rig.get_animation_player()
 	if _animation_player == null:
 		return CharacterCommandResult.blocked(&"animation_player_missing", "No AnimationPlayer exists on the rig.")
@@ -115,6 +126,10 @@ func _apply_definition_mapping(definition: CharacterDefinition) -> void:
 	run_cycle_speed_scale = definition.run_cycle_speed_scale
 	sprint_cycle_speed_scale = definition.sprint_cycle_speed_scale
 	min_cycle_speed_scale = definition.min_cycle_speed_scale
+	if definition.movement_config != null:
+		_walk_speed = maxf(0.1, definition.movement_config.walk_speed)
+		_run_speed = maxf(_walk_speed, definition.movement_config.run_speed)
+		_sprint_speed = maxf(_run_speed, definition.movement_config.sprint_speed)
 
 
 func _clip_report() -> Array[String]:
@@ -125,7 +140,7 @@ func _clip_report() -> Array[String]:
 	return names
 
 
-func update_locomotion(delta: float, planar_speed: float, has_move_intent: bool, wants_run: bool, grounded: bool, _vertical_velocity: float, landing_kind: StringName = &"none", wants_sprint: bool = false) -> void:
+func update_locomotion(delta: float, planar_speed: float, has_move_intent: bool, wants_run: bool, grounded: bool, vertical_velocity: float, landing_kind: StringName = &"none", wants_sprint: bool = false) -> void:
 	if _animation_player == null:
 		return
 	_last_has_intent = has_move_intent
@@ -134,10 +149,19 @@ func update_locomotion(delta: float, planar_speed: float, has_move_intent: bool,
 	_last_wants_run = wants_run
 	_last_wants_sprint = wants_sprint
 	_last_landing_kind = landing_kind
+	_last_vertical_velocity = vertical_velocity
+	var current_gait := _classify_gait(planar_speed, has_move_intent, wants_run, wants_sprint)
+	if _jump_animator != null:
+		if not grounded and _jump_animator.is_landing():
+			# Stepped off a ledge during landing recovery: cancel the ground
+			# absorption and let _enter_air start a fresh airborne preparation.
+			_jump_animator.force_idle()
+		_jump_animator.update(delta, grounded, vertical_velocity, current_gait)
 	if not grounded:
 		if _state != State.AIR:
 			_enter_air()
 		_set_player_speed(1.0)
+		_apply_jump_pose()
 		return
 	# Grounded after air. A landing with real horizontal momentum continues the
 	# matching locomotion cycle; only a near-stationary start uses Walk_Start.
@@ -170,6 +194,100 @@ func update_locomotion(delta: float, planar_speed: float, has_move_intent: bool,
 			State.LAND:
 				pass
 	_update_cycle_speed(planar_speed, wants_run, has_move_intent, wants_sprint)
+	_apply_jump_pose()
+
+
+func _classify_gait(horizontal_speed: float, has_move_intent: bool, wants_run: bool, wants_sprint: bool) -> StringName:
+	if not has_move_intent or horizontal_speed < 0.15:
+		return CharacterJumpAnimator.GAIT_STATIONARY
+	if wants_sprint and horizontal_speed >= _walk_speed * 1.45:
+		return CharacterJumpAnimator.GAIT_SPRINT
+	if wants_run and horizontal_speed >= _walk_speed * 1.12:
+		return CharacterJumpAnimator.GAIT_RUN
+	if horizontal_speed >= _sprint_speed * 0.85:
+		return CharacterJumpAnimator.GAIT_SPRINT
+	if horizontal_speed >= _run_speed * 0.85:
+		return CharacterJumpAnimator.GAIT_RUN
+	return CharacterJumpAnimator.GAIT_WALK
+
+
+func _pick_jump_lead_is_left() -> bool:
+	var phase := 0.5
+	if _move_clip != &"" and _animation_player != null and _animation_player.has_animation(_move_clip):
+		var length := _animation_player.get_animation(_move_clip).length
+		if length > 0.001 and _animation_player.current_animation == _move_clip:
+			phase = fposmod(_animation_player.current_animation_position / length, 1.0)
+			# Alternate with the authored stride half so the pose layer tracks the
+			# leg that is already cycling; this repeats if a jump happens in the
+			# same half stride, which is preferable to snapping sides mid-cycle.
+			return phase < 0.5
+	var lead_left := (_jump_counter % 2) == 0
+	_jump_counter += 1
+	return lead_left
+
+
+func notify_jump(launch_speed: float, jump_height: float, horizontal_speed: float,
+		has_move_intent: bool = true, wants_run: bool = false, wants_sprint: bool = false) -> void:
+	if _jump_animator == null:
+		_jump_animator = CharacterJumpAnimator.new()
+	var gait := _classify_gait(horizontal_speed, has_move_intent, wants_run, wants_sprint)
+	var lead_left := _pick_jump_lead_is_left()
+	_landing_authored_clip_active = false
+	_jump_animator.notify_jump(launch_speed, jump_height, horizontal_speed, gait, lead_left)
+	_apply_jump_pose()
+
+
+func _get_jump_pose_frame() -> Dictionary:
+	if _jump_animator == null:
+		return {}
+	var authored_air := _has_authored_air_clip()
+	var air_scale := AUTHORED_AIR_OVERLAY_SCALE if authored_air else 1.0
+	# Keep the landing overlay amplitude continuous with the airborne overlay
+	# when authored clips are present. Jumping from 0.65 to 1.0 at contact
+	# caused a single-frame arm snap and guardrail speed clamp on Scout.
+	var land_scale := air_scale
+	if _landing_authored_clip_active:
+		# Match the airborne overlay amplitude at contact, then fade smoothly to
+		# zero while the authored landing clip's own absorption takes over.
+		land_scale = AUTHORED_AIR_OVERLAY_SCALE
+	var frame := _jump_animator.build_pose_frame(air_scale, land_scale)
+	if _landing_authored_clip_active and bool(frame.get("active", false)):
+		var root_fade := 1.0 - smoothstep(0.0, 0.12, _jump_animator.get_landing_elapsed())
+		if root_fade < 0.999:
+			var faded: Dictionary = {}
+			var rotations: Dictionary = frame.get("rotations", {}) as Dictionary
+			for role in rotations:
+				var q: Quaternion = rotations[role]
+				var scaled := Quaternion.IDENTITY.slerp(q, root_fade).normalized()
+				if absf(scaled.dot(Quaternion.IDENTITY)) < 0.999999:
+					faded[role] = scaled
+			frame["rotations"] = faded
+	return frame
+
+
+func _apply_jump_pose() -> void:
+	if _rig == null:
+		return
+	if _jump_animator == null or not _jump_animator.is_active():
+		_rig.ClearProceduralJumpPose()
+		return
+	var frame := _get_jump_pose_frame()
+	var rotations: Dictionary = frame.get("rotations", {}) as Dictionary
+	_rig.SetProceduralJumpPose(rotations)
+
+
+func get_jump_animator() -> CharacterJumpAnimator:
+	return _jump_animator
+
+
+func get_jump_diagnostics() -> Dictionary:
+	if _jump_animator == null:
+		return {"available": false}
+	var diag := _jump_animator.get_diagnostics()
+	diag["available"] = true
+	diag["overlay_scale"] = AUTHORED_AIR_OVERLAY_SCALE if _has_authored_air_clip() else 1.0
+	diag["overlay_bones"] = _rig.GetProceduralJumpPoseBones() if _rig != null else []
+	return diag
 
 
 func _resume_after_landing(has_move_intent: bool, planar_speed: float) -> void:
@@ -227,12 +345,25 @@ func _update_move_clip(planar_speed: float, wants_run: bool, wants_sprint: bool)
 func notify_landed(impact_speed: float, landing_kind: StringName = &"") -> void:
 	if _animation_player == null:
 		return
-	if _state != State.AIR:
-		return
 	if landing_kind != &"":
 		_last_landing_kind = landing_kind
+	var effective_kind: StringName = landing_kind if landing_kind != &"" else _last_landing_kind
+	var from_air := _state == State.AIR
+	if _jump_animator == null:
+		_jump_animator = CharacterJumpAnimator.new()
+	_landing_authored_clip_active = from_air and (effective_kind == &"hard" or effective_kind == &"unstable") and _has_authored_landing_clip()
+	var max_landing_duration := -1.0
+	if _landing_authored_clip_active:
+		var landing_len := _animation_player.get_animation(landing_animation).length
+		# Finish procedural recovery inside the authored clip so clearing the
+		# overlay never snaps a modified pose during the clip's crossfade out.
+		max_landing_duration = landing_len * 0.85
+	_jump_animator.notify_landed(impact_speed, effective_kind, -1.0, &"", max_landing_duration)
+	_apply_jump_pose()
+	if not from_air:
+		return
 	if impact_speed > 2.0:
-		if (landing_kind == &"hard" or landing_kind == &"unstable") and _has_authored_landing_clip():
+		if _landing_authored_clip_active:
 			_set_state(State.LAND)
 			_play(landing_animation, 0.08)
 			return
@@ -277,7 +408,13 @@ func _enter_idle(blend: float) -> void:
 
 func _enter_air() -> void:
 	_move_clip = &""
+	_landing_authored_clip_active = false
 	_set_state(State.AIR)
+	if _jump_animator != null and not _jump_animator.is_active():
+		# Falling or stepping off a ledge without Jump(): start from the descent
+		# preparation pose so the character never floats in an idle silhouette.
+		var gait := _classify_gait(_last_planar_speed, _last_has_intent, _last_wants_run, _last_wants_sprint)
+		_jump_animator.notify_fall(_last_vertical_velocity, _last_planar_speed, gait, _pick_jump_lead_is_left())
 	if _has_authored_air_clip():
 		_play(air_animation, idle_blend)
 	else:
@@ -373,6 +510,12 @@ func force_idle() -> void:
 	_last_wants_run = false
 	_last_wants_sprint = false
 	_last_landing_kind = &"none"
+	_last_vertical_velocity = 0.0
+	_landing_authored_clip_active = false
+	if _jump_animator != null:
+		_jump_animator.force_idle()
+	if _rig != null:
+		_rig.ClearProceduralJumpPose(true)
 	_enter_idle(0.1)
 	_set_player_speed(1.0)
 
@@ -432,4 +575,5 @@ func get_diagnostics() -> Dictionary:
 		"authored_air": _has_authored_air_clip(),
 		"authored_landing": _has_authored_landing_clip(),
 		"legacy_state_machine_removed": _legacy_state_machine_removed,
+		"jump": get_jump_diagnostics(),
 	}

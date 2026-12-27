@@ -630,6 +630,15 @@ func Jump() -> CharacterCommandResult:
 	_airborne_from_jump = true
 	_balance.begin_airborne()
 	_sync_balance_signal()
+	if _locomotion != null:
+		var jump_planar := Vector2(velocity.x, velocity.z)
+		var jump_has_intent := _move_active and _move_throttle > 0.0 and movement_config.can_move
+		var jump_wants_run := jump_has_intent and (_move_gait == GAIT_RUN or _move_gait == GAIT_SPRINT \
+			or (_move_gait != GAIT_WALK and _move_speed > movement_config.walk_speed * 1.05))
+		var jump_wants_sprint := jump_has_intent and _move_gait == GAIT_SPRINT and _move_speed > movement_config.run_speed * 1.05
+		# Start the procedural lifecycle immediately (no waiting for the next
+		# physics tick) so takeoff is visually synchronized with velocity.y.
+		_locomotion.notify_jump(launch, movement_config.jump_height, jump_planar.length(), jump_has_intent, jump_wants_run, jump_wants_sprint)
 	jumped.emit()
 	return _finish(CharacterCommandResult.accepted(&"jumped", "Jump launched.", {"launch_speed": launch, "height": movement_config.jump_height}))
 

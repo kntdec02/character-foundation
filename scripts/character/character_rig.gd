@@ -307,8 +307,102 @@ func _install_guards() -> void:
 		skeleton.add_child(guard)
 		guard.set_scale_bone_names(root_bone, head_bone, arm_left, arm_right, leg_left, leg_right)
 		guard.set_profiles(_profiles)
+		guard.set_procedural_attachments(_build_procedural_attachments())
 		guard.set_active(true)
 		_guards.append(guard)
+
+
+func _build_procedural_attachments() -> Dictionary:
+	## Some authored rigs (Rosalie) parent their foot IK controls under Root
+	## instead of the shin. The procedural jump layer then has to carry those
+	## foot controls with the rotating leg; Scout/imported rigs with true child
+	## feet need no attachment.
+	var attachments: Dictionary = {}
+	if _primary == null or _definition == null:
+		return attachments
+	for side in ["left", "right"]:
+		var thigh_role := StringName("thigh_" + side)
+		var shin_role := StringName("shin_" + side)
+		var foot_role := StringName("foot_" + side)
+		var thigh_name := String(_definition.get_bone_name(thigh_role))
+		var shin_name := String(_definition.get_bone_name(shin_role))
+		var foot_name := String(_definition.get_bone_name(foot_role))
+		if thigh_name == "" or shin_name == "" or foot_name == "":
+			continue
+		var foot_idx := _primary.find_bone(foot_name)
+		var shin_idx := _primary.find_bone(shin_name)
+		if foot_idx < 0 or shin_idx < 0:
+			continue
+		if not _bone_is_descendant_of(_primary, foot_idx, shin_idx):
+			attachments[StringName(foot_name)] = {"root": StringName(thigh_name), "mid": StringName(shin_name)}
+	return attachments
+
+
+static func _bone_is_descendant_of(skeleton: Skeleton3D, bone_idx: int, ancestor_idx: int) -> bool:
+	var current := skeleton.get_bone_parent(bone_idx)
+	var depth := 0
+	while current >= 0 and depth < 256:
+		if current == ancestor_idx:
+			return true
+		current = skeleton.get_bone_parent(current)
+		depth += 1
+	return false
+
+
+func SetProceduralJumpPose(role_rotations: Dictionary) -> void:
+	## Skeleton-space rotations keyed by CharacterDefinition semantic role.
+	## The jump animator supplies deterministic procedural poses; this maps
+	## them to each active skeleton's guard so Rosalie and Scout share one path.
+	_ensure_setup()
+	var mapped: Dictionary = {}
+	if _definition != null:
+		for role in role_rotations:
+			var value: Variant = role_rotations[role]
+			if not (value is Quaternion):
+				continue
+			var role_name := StringName(String(role))
+			var bone_name := _definition.get_bone_name(role_name)
+			if bone_name == &"":
+				continue
+			var q := value as Quaternion
+			if not q.is_finite():
+				continue
+			q = q.normalized()
+			var profile := _joint_profiles.get(bone_name) as JointProfile
+			if profile != null and profile.mode == JointProfile.Mode.HINGE and _primary != null:
+				# Hinge joints must rotate around their authored rest-local hinge
+				# axis (Rosalie's arm/leg rest frames are not axis-aligned). The
+				# jump producer supplies signed rotations around skeleton +X;
+				# elbows use negative X for flexion while hinge limits are positive.
+				var angle_x := JointProfile.signed_angle_about(q, Vector3.RIGHT)
+				var hinge_angle := -angle_x if (role_name == &"lower_arm_left" or role_name == &"lower_arm_right") else angle_x
+				var bone_idx := _primary.find_bone(String(bone_name))
+				if bone_idx >= 0:
+					var rest_global_q := _primary.get_bone_global_rest(bone_idx).basis.orthonormalized().get_rotation_quaternion()
+					var axis := profile.hinge_axis.normalized() if profile.hinge_axis.length_squared() > 0.000001 else Vector3.RIGHT
+					var local_hinge := Quaternion(axis, hinge_angle).normalized()
+					if rest_global_q.is_finite() and local_hinge.is_finite():
+						q = (rest_global_q * local_hinge * rest_global_q.inverse()).normalized()
+			mapped[StringName(String(bone_name))] = q
+	for guard in _guards:
+		guard.set_procedural_rotations(mapped)
+
+
+func ClearProceduralJumpPose(reset_guard_speed_history: bool = false) -> void:
+	for guard in _guards:
+		guard.clear_procedural_rotations()
+		if reset_guard_speed_history:
+			guard.reset_guard_speed_history()
+
+
+func GetProceduralJumpPoseBones() -> Array[String]:
+	var names: Array[String] = []
+	if _guards.is_empty():
+		return names
+	for key in _guards[0].get_procedural_rotations():
+		names.append(String(key))
+	names.sort()
+	return names
 
 
 func _physics_process(_delta: float) -> void:
@@ -870,6 +964,7 @@ func ResetPose() -> CharacterCommandResult:
 	## The active animation/base pose layer continues from the next tick.
 	for guard in _guards:
 		guard.clear_manual_deltas()
+		guard.clear_procedural_rotations()
 		guard.clear_chains()
 		guard.reset_runtime_state()
 	_manual_foot_targets.clear()

@@ -9,6 +9,8 @@ extends Node
 ## observe active_character_changed to rebind their own views.
 
 signal active_character_changed(character: CharacterController, previous: CharacterController)
+signal character_registered(character: CharacterController)
+signal character_unregistered(character: CharacterController)
 
 var _characters: Array[CharacterController] = []
 var _saved_states: Dictionary = {}  # instance id -> {layer, mask, driver_enabled, touch_enabled}
@@ -29,10 +31,30 @@ func register_character(character: CharacterController, activate_now: bool = fal
 		"driver_enabled": driver.enabled if driver != null else true,
 		"touch_enabled": touch.enabled if touch != null else true,
 	}
+	var result: CharacterCommandResult
 	if activate_now or _active == null:
-		return activate(character, false)
-	_set_stack_active(character, false)
-	return CharacterCommandResult.accepted(&"character_registered", "Character registered in inactive state.", {"character_id": String(character.get_character_definition().character_id)})
+		result = activate(character, false)
+	else:
+		_set_stack_active(character, false)
+		_ensure_active_camera()
+		result = CharacterCommandResult.accepted(&"character_registered", "Character registered in inactive state.", {"character_id": String(character.get_character_definition().character_id)})
+	character_registered.emit(character)
+	return result
+
+
+func unregister_character(character: CharacterController) -> CharacterCommandResult:
+	if character == null or not _characters.has(character):
+		return CharacterCommandResult.blocked(&"character_not_registered", "Character is not registered with this switcher.")
+	var was_active := character == _active
+	_characters.erase(character)
+	_saved_states.erase(character.get_instance_id())
+	if was_active:
+		var replacement: CharacterController = _characters[_characters.size() - 1] if not _characters.is_empty() else null
+		_active = null
+		if replacement != null:
+			activate(replacement, false)
+	character_unregistered.emit(character)
+	return CharacterCommandResult.accepted(&"character_unregistered", "Character removed from switcher.", {"character_id": String(character.get_character_definition().character_id)})
 
 
 func spawn_character(parent: Node, player_scene: PackedScene, definition: CharacterDefinition,
@@ -72,9 +94,7 @@ func activate(character: CharacterController, transfer_transform: bool = true) -
 	if previous != null and transfer_transform:
 		character.TeleportTo(transfer_position, transfer_yaw)
 	_active = character
-	var current_camera := character.get_camera_rig()
-	if current_camera != null and current_camera.GetCamera() != null:
-		current_camera.GetCamera().current = true
+	_ensure_active_camera()
 	active_character_changed.emit(character, previous)
 	return CharacterCommandResult.accepted(&"character_activated", "Active character switched.", {
 		"character_id": String(character.get_character_definition().character_id),
@@ -106,10 +126,21 @@ func _set_stack_active(character: CharacterController, active: bool) -> void:
 		if touch != null:
 			touch.set_enabled(false)
 			touch.visible = false
+		var camera := character.get_camera_rig()
+		if camera != null and camera.GetCamera() != null:
+			camera.GetCamera().current = false
 		character.collision_layer = 0
 		character.collision_mask = 0
 		character.visible = false
 		character.process_mode = Node.PROCESS_MODE_DISABLED
+
+
+func _ensure_active_camera() -> void:
+	if _active == null:
+		return
+	var current_camera := _active.get_camera_rig()
+	if current_camera != null and current_camera.GetCamera() != null:
+		current_camera.GetCamera().current = true
 
 
 func get_active_character() -> CharacterController:

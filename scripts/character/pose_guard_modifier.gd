@@ -14,6 +14,13 @@ extends SkeletonModifier3D
 
 var profiles: Dictionary = {}  # StringName bone_name -> JointProfile
 var manual_rotations: Dictionary = {}  # StringName bone_name -> Quaternion delta
+## Skeleton-space procedural rotations (jump/landing lifecycle) applied after
+## manual deltas and before guardrails. Weighted by the producer already.
+var procedural_rotations: Dictionary = {}  # StringName bone_name -> Quaternion
+## Detached IK foot controls (Rosalie Foot.* parented under Root, not Shin):
+## foot bone -> {"root": thigh bone, "mid": shin bone}. The foot control is
+## carried rigidly by the procedural leg rotation so its mesh follows the shin.
+var procedural_attachments: Dictionary = {}  # StringName foot_bone -> {root, mid}
 
 var _root_scale: Vector3 = Vector3.ONE
 var _head_scale: float = 1.0
@@ -208,6 +215,7 @@ func _process_modification_with_delta(delta: float) -> void:
 	_apply_body_scales(skeleton)
 	_apply_chains(skeleton, delta)
 	_apply_manual_deltas(skeleton)
+	_apply_procedural_rotations(skeleton)
 	_apply_guardrails(skeleton, delta)
 
 
@@ -473,6 +481,202 @@ func _apply_manual_deltas(skeleton: Skeleton3D) -> void:
 		var current := skeleton.get_bone_pose_rotation(idx)
 		var next := (current * delta.normalized()).normalized()
 		skeleton.set_bone_pose_rotation(idx, next)
+
+
+func set_procedural_rotations(rotations: Dictionary) -> void:
+	procedural_rotations = {}
+	for key in rotations:
+		var q: Variant = rotations[key]
+		if not (q is Quaternion):
+			continue
+		var quat := q as Quaternion
+		if not quat.is_finite():
+			continue
+		var normalized := quat.normalized()
+		if absf(normalized.dot(Quaternion.IDENTITY)) < 0.999999:
+			procedural_rotations[StringName(String(key))] = normalized
+
+
+func clear_procedural_rotations() -> void:
+	procedural_rotations.clear()
+
+
+func reset_guard_speed_history() -> void:
+	## Called on teleport/forced pose clears so the speed limiter does not compare
+	## a fresh base clip pose against a removed procedural jump overlay.
+	_last_clamped_delta.clear()
+
+
+func get_procedural_rotations() -> Dictionary:
+	return procedural_rotations.duplicate()
+
+
+func set_procedural_attachments(attachments: Dictionary) -> void:
+	procedural_attachments = {}
+	for key in attachments:
+		var data: Variant = attachments[key]
+		if data is Dictionary and data.has("root") and data.has("mid"):
+			procedural_attachments[StringName(String(key))] = {
+				"root": StringName(String(data["root"])),
+				"mid": StringName(String(data["mid"])),
+			}
+
+
+func get_procedural_attachments() -> Dictionary:
+	return procedural_attachments.duplicate(true)
+
+
+static func _procedural_bone_depth(skeleton: Skeleton3D, idx: int) -> int:
+	var depth := 0
+	var cur := skeleton.get_bone_parent(idx)
+	while cur >= 0 and depth < 256:
+		depth += 1
+		cur = skeleton.get_bone_parent(cur)
+	return depth
+
+
+func _effective_global_rotation(skeleton: Skeleton3D, idx: int, cache: Dictionary) -> Quaternion:
+	if cache.has(idx):
+		return cache[idx] as Quaternion
+	var local_q := skeleton.get_bone_pose_rotation(idx)
+	if not local_q.is_finite():
+		local_q = Quaternion.IDENTITY
+	local_q = local_q.normalized()
+	var parent_i := skeleton.get_bone_parent(idx)
+	if parent_i < 0:
+		return local_q
+	var parent_q := _effective_global_rotation(skeleton, parent_i, cache)
+	return (parent_q * local_q).normalized()
+
+
+func _apply_procedural_rotations(skeleton: Skeleton3D) -> void:
+	if procedural_rotations.is_empty():
+		return
+	# Resolve requested skeleton-space (character rest frame) rotations into bone
+	# indices. These are converted to rest-local joint deltas below, matching
+	# manual SetJointPose semantics and hinge guardrail axes.
+	var rotations: Dictionary = {}
+	for bone_name in procedural_rotations:
+		var idx := skeleton.find_bone(String(bone_name))
+		if idx < 0:
+			continue
+		var q: Variant = procedural_rotations[bone_name]
+		if not (q is Quaternion):
+			continue
+		var quat := q as Quaternion
+		if not quat.is_finite():
+			continue
+		quat = quat.normalized()
+		if absf(quat.dot(Quaternion.IDENTITY)) >= 0.999999:
+			continue
+		rotations[idx] = quat
+	if rotations.is_empty():
+		return
+	# Resolve point-attached IK foot controls whose bones are not descendants of
+	# the shin. Only rigs with a procedural leg rotation engage them.
+	var attach_by_foot: Dictionary = {}  # foot idx -> {thigh, shin}
+	for foot_name in procedural_attachments:
+		var data: Variant = procedural_attachments[foot_name]
+		if not (data is Dictionary):
+			continue
+		var foot_idx := skeleton.find_bone(String(foot_name))
+		var thigh_idx := skeleton.find_bone(String(data.get("root", "")))
+		var shin_idx := skeleton.find_bone(String(data.get("mid", "")))
+		if foot_idx < 0 or thigh_idx < 0 or shin_idx < 0:
+			continue
+		if rotations.has(thigh_idx) or rotations.has(shin_idx) or rotations.has(foot_idx):
+			attach_by_foot[foot_idx] = {"thigh": thigh_idx, "shin": shin_idx}
+	# Capture base global transforms before our rotations for attached feet.
+	var base_globals: Dictionary = {}
+	if not attach_by_foot.is_empty():
+		skeleton.force_update_all_bone_transforms()
+		for foot_idx in attach_by_foot:
+			var pair: Dictionary = attach_by_foot[foot_idx]
+			var thigh_idx: int = int(pair["thigh"])
+			var shin_idx: int = int(pair["shin"])
+			var parent_idx := skeleton.get_bone_parent(foot_idx)
+			for idx in [thigh_idx, shin_idx, foot_idx, parent_idx]:
+				var item_idx := int(idx)
+				if item_idx >= 0 and not base_globals.has(item_idx):
+					base_globals[item_idx] = skeleton.get_bone_global_pose(item_idx)
+	# Apply ordinary rest-local joint deltas. Multiplying on the right keeps the
+	# existing animation pose intact and lets hinge profiles see pure hinge
+	# rotations in their authored rest-local axes.
+	for idx in rotations:
+		if attach_by_foot.has(idx):
+			continue
+		var q_world: Quaternion = rotations[idx]
+		var rest_global := skeleton.get_bone_global_rest(idx).basis.orthonormalized()
+		var rest_q := rest_global.get_rotation_quaternion()
+		if not rest_q.is_finite():
+			continue
+		var delta_local := (rest_q.inverse() * q_world * rest_q).normalized()
+		var current := skeleton.get_bone_pose_rotation(idx)
+		if not current.is_finite():
+			current = Quaternion.IDENTITY
+		var next_local := (current * delta_local).normalized()
+		if next_local.is_finite():
+			# Author the procedural target inside the same anatomical profile the
+			# final guardrail enforces. Base animation may already use much of a
+			# limb's twist range (running walk arms on Rosalie), so clipping here
+			# keeps guardrail telemetry clean while the guard remains authoritative.
+			next_local = _clamp_local_pose_to_profile(skeleton, idx, next_local)
+			skeleton.set_bone_pose_rotation(idx, next_local)
+	# Carry detached foot IK controls with the procedural thigh/shin delta so the
+	# foot mesh follows the folded knee instead of staying at the root control.
+	for foot_idx in attach_by_foot:
+		var pair: Dictionary = attach_by_foot[foot_idx]
+		var thigh_idx: int = int(pair["thigh"])
+		var shin_idx: int = int(pair["shin"])
+		if not base_globals.has(foot_idx) or not base_globals.has(thigh_idx) or not base_globals.has(shin_idx):
+			continue
+		var q_thigh: Quaternion = rotations.get(thigh_idx, Quaternion.IDENTITY)
+		var q_shin: Quaternion = rotations.get(shin_idx, Quaternion.IDENTITY)
+		var q_extra: Quaternion = rotations.get(foot_idx, Quaternion.IDENTITY)
+		var thigh_base: Transform3D = base_globals[thigh_idx]
+		var shin_base: Transform3D = base_globals[shin_idx]
+		var foot_base: Transform3D = base_globals[foot_idx]
+		var hip0 := thigh_base.origin
+		var knee0 := shin_base.origin
+		var foot0 := foot_base.origin
+		var knee1 := hip0 + q_thigh * (knee0 - hip0)
+		var q_leg := (q_thigh * q_shin).normalized()
+		var foot1 := knee1 + q_leg * (foot0 - knee0)
+		var foot_global_q0 := foot_base.basis.orthonormalized().get_rotation_quaternion()
+		var foot_global_q1 := (q_leg * q_extra * foot_global_q0).normalized()
+		var parent_idx := skeleton.get_bone_parent(foot_idx)
+		var parent_base: Transform3D = base_globals.get(parent_idx, Transform3D.IDENTITY)
+		var parent_q := parent_base.basis.orthonormalized().get_rotation_quaternion()
+		var local_q := (parent_q.inverse() * foot_global_q1).normalized()
+		var local_pos := parent_base.affine_inverse() * foot1
+		# Rigid leg carry plus base animation can approach or exceed the foot
+		# control's anatomical swing profile (Rosalie's run/sprint jump apex).
+		if local_q.is_finite():
+			local_q = _clamp_local_pose_to_profile(skeleton, foot_idx, local_q)
+		if local_q.is_finite() and local_pos.is_finite():
+			skeleton.set_bone_pose_rotation(foot_idx, local_q)
+			skeleton.set_bone_pose_position(foot_idx, local_pos)
+	skeleton.force_update_all_bone_transforms()
+
+
+func _clamp_local_pose_to_profile(skeleton: Skeleton3D, idx: int, local_q: Quaternion) -> Quaternion:
+	var profile := _resolved_profiles.get(idx) as JointProfile
+	if profile == null or not local_q.is_finite():
+		return local_q
+	var rest_local_q := skeleton.get_bone_rest(idx).basis.orthonormalized().get_rotation_quaternion()
+	if not rest_local_q.is_finite():
+		return local_q
+	rest_local_q = rest_local_q.normalized()
+	var delta_local := (rest_local_q.inverse() * local_q).normalized()
+	if not delta_local.is_finite():
+		return local_q
+	var twist_axis := _resolved_twist_axes.get(idx, Vector3.UP) as Vector3
+	var clamped_delta := profile.clamp_delta_with_axis(delta_local, twist_axis)
+	if not clamped_delta.is_finite():
+		return local_q
+	if absf(delta_local.dot(clamped_delta)) < 0.9999:
+		return (rest_local_q * clamped_delta).normalized()
+	return local_q
 
 
 func _apply_guardrails(skeleton: Skeleton3D, dt: float) -> void:

@@ -87,9 +87,13 @@ var _safe_reset_button: Button
 var _hide_ui_button: Button
 var _inspection_bar: PanelContainer
 var _inspection_zoom_label: Label
+var _selector_bar: CharacterSelectorBar
 var _panel: PanelContainer
 var _collapse_button: Button
 var _tab_flow: GridContainer
+var _compact_nav_row: HBoxContainer
+var _category_option: OptionButton
+var _compact_collapse_button: Button
 var _show_button: Button
 var _result_label: Label
 var _scroll: ScrollContainer
@@ -117,6 +121,9 @@ var _suppress_emulated_mouse_origin: Vector2 = Vector2.ZERO
 var _last_layout_size: Vector2 = Vector2.ZERO
 var _compact_top_bar: bool = false
 var _compact_top_bar_applied: bool = false
+var _compact_landscape: bool = false
+var _compact_landscape_applied: bool = false
+var _rebuild_pending: bool = false
 
 # Movement
 var _movement_status: Label
@@ -180,6 +187,19 @@ func _ready() -> void:
 	_layout_ui()
 	if not get_viewport().size_changed.is_connected(_layout_ui):
 		get_viewport().size_changed.connect(_layout_ui)
+	_bind_player_signals()
+	if _playground != null and not _playground.debug_overlay_toggled.is_connected(_on_overlay_toggled_external):
+		_playground.debug_overlay_toggled.connect(_on_overlay_toggled_external)
+	if _playground != null and not _playground.inspection_mode_changed.is_connected(_on_inspection_mode_changed):
+		_playground.inspection_mode_changed.connect(_on_inspection_mode_changed)
+	if _touch != null:
+		_touch.set_ui_blocker(Callable(self, "is_screen_point_blocked"))
+	_bind_character_switcher.call_deferred()
+	set_process_input(true)
+	set_process(true)
+
+
+func _bind_player_signals() -> void:
 	if _player != null:
 		if not _player.command_processed.is_connected(_on_command_result):
 			_player.command_processed.connect(_on_command_result)
@@ -187,14 +207,102 @@ func _ready() -> void:
 			_player.move_to_finished.connect(_on_command_result)
 	if _performance != null and not _performance.stats_updated.is_connected(_on_stats_updated):
 		_performance.stats_updated.connect(_on_stats_updated)
-	if _playground != null and not _playground.debug_overlay_toggled.is_connected(_on_overlay_toggled_external):
-		_playground.debug_overlay_toggled.connect(_on_overlay_toggled_external)
-	if _playground != null and not _playground.inspection_mode_changed.is_connected(_on_inspection_mode_changed):
-		_playground.inspection_mode_changed.connect(_on_inspection_mode_changed)
+
+
+func _bind_character_switcher() -> void:
+	if _playground == null:
+		return
+	var switcher := _playground.get_character_switcher()
+	if switcher == null:
+		return
+	if _selector_bar != null:
+		_selector_bar.bind_switcher(switcher)
+	if not switcher.active_character_changed.is_connected(_on_switcher_active_changed):
+		switcher.active_character_changed.connect(_on_switcher_active_changed)
+
+
+func _on_switcher_active_changed(character: CharacterController, previous: CharacterController) -> void:
+	if character == _player:
+		return
+	if _rebuild_pending:
+		return
+	_rebuild_pending = true
+	_rebuild_for_active_character.call_deferred(previous)
+
+
+func _rebuild_for_active_character(previous: CharacterController = null) -> void:
+	_rebuild_pending = false
+	if _playground == null or not is_inside_tree():
+		return
+	var saved_tab := _active_tab
+	var saved_ui_visible := _ui_visible
+	var saved_collapsed := _panel_collapsed
+	var saved_sections: Dictionary = {}
+	for section_id in _sections:
+		saved_sections[section_id] = is_section_expanded(String(section_id))
+	_unbind_player_refs()
+	if _root != null and is_instance_valid(_root):
+		_root.free()
+	_root = null
+	_reset_ui_collections()
+	_ensure_refs()
+	_build_theme_and_root()
+	_bind_player_signals()
+	_bind_character_switcher()
+	for section_id in saved_sections:
+		set_section_expanded(String(section_id), bool(saved_sections[section_id]))
+	if _content_holders.has(saved_tab):
+		_show_tab(saved_tab)
+	_set_ui_visible(saved_ui_visible)
+	if saved_collapsed:
+		_set_panel_collapsed(true)
+	_layout_ui()
+	if _selector_bar != null and previous != null:
+		_selector_bar.refresh_states()
+
+
+func _unbind_player_refs() -> void:
+	if _player != null:
+		if _player.command_processed.is_connected(_on_command_result):
+			_player.command_processed.disconnect(_on_command_result)
+		if _player.move_to_finished.is_connected(_on_command_result):
+			_player.move_to_finished.disconnect(_on_command_result)
+	if _performance != null and _performance.stats_updated.is_connected(_on_stats_updated):
+		_performance.stats_updated.disconnect(_on_stats_updated)
 	if _touch != null:
-		_touch.set_ui_blocker(Callable(self, "is_screen_point_blocked"))
-	set_process_input(true)
-	set_process(true)
+		_touch.set_ui_blocker(Callable())
+
+
+func _reset_ui_collections() -> void:
+	_content_holders.clear()
+	_tab_buttons.clear()
+	_sections.clear()
+	_cap_checks.clear()
+	_camera_sliders.clear()
+	_camera_value_labels.clear()
+	_slot_options.clear()
+	_slot_asset_ids.clear()
+	_color_buttons.clear()
+	_body_sliders.clear()
+	_body_value_labels.clear()
+	_morph_names.clear()
+	_visibility_checks.clear()
+	_visibility_icons.clear()
+	_joint_bone_names.clear()
+	_joint_sliders.clear()
+	_joint_axis_labels.clear()
+	_tab_group = null
+	_morph_option = null
+	_morph_slider = null
+	_morph_value_label = null
+	_panel = null
+	_scroll = null
+	_scroll_content = null
+	_selector_bar = null
+	_result_label = null
+	_compact_nav_row = null
+	_category_option = null
+	_compact_collapse_button = null
 
 
 func _notification(what: int) -> void:
@@ -210,6 +318,8 @@ func is_screen_point_blocked(screen_point: Vector2) -> bool:
 		return true
 	if _ui_visible:
 		if _top_bar != null and _top_bar.is_visible_in_tree() and _top_bar.get_global_rect().has_point(screen_point):
+			return true
+		if _selector_bar != null and _selector_bar.is_visible_in_tree() and _selector_bar.get_global_rect().has_point(screen_point):
 			return true
 		if _panel != null and _panel.is_visible_in_tree() and _panel.get_global_rect().has_point(screen_point):
 			return true
@@ -491,7 +601,10 @@ func _build_theme_and_root() -> void:
 	_top_box.add_theme_constant_override("separation", 8)
 	_top_box.mouse_filter = Control.MOUSE_FILTER_STOP
 	_top_bar.add_child(_top_box)
-	_top_title = _label("Rosalie Lab", "", 19, ACCENT)
+	var title_name := "Character Lab"
+	if _player != null and _player.get_character_definition() != null:
+		title_name = "%s Lab" % String(_player.get_character_definition().display_name).get_slice(" ", 0)
+	_top_title = _label(title_name, "", 19, ACCENT)
 	_top_title.autowrap_mode = TextServer.AUTOWRAP_OFF
 	_top_title.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_top_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -519,13 +632,38 @@ func _build_theme_and_root() -> void:
 	inspection_box.add_child(_inspection_zoom_label)
 	_make_button(inspection_box, "Exit Inspect", "ButtonInspectExit", Callable(self, "_on_inspect_exit_pressed"), false, Vector2(104, 48))
 
+	_selector_bar = CharacterSelectorBar.new()
+	_selector_bar.character_selected.connect(_on_selector_character_selected)
+	_root.add_child(_selector_bar)
+
 	_panel = PanelContainer.new()
 	_panel.name = &"MainPanel"
 	_panel.mouse_filter = Control.MOUSE_FILTER_STOP
 	_root.add_child(_panel)
 	var panel_box := VBoxContainer.new()
+	panel_box.name = &"PanelBox"
 	panel_box.add_theme_constant_override("separation", 6)
 	_panel.add_child(panel_box)
+	_compact_nav_row = HBoxContainer.new()
+	_compact_nav_row.name = &"CompactCategoryRow"
+	_compact_nav_row.visible = false
+	_compact_nav_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_compact_nav_row.add_theme_constant_override("separation", 6)
+	panel_box.add_child(_compact_nav_row)
+	_category_option = OptionButton.new()
+	_category_option.name = &"CategoryOption"
+	_category_option.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_category_option.custom_minimum_size = Vector2(0, 48)
+	_category_option.clip_text = true
+	_category_option.fit_to_longest_item = false
+	_category_option.add_theme_font_size_override("font_size", 15)
+	for tab in TAB_IDS:
+		_category_option.add_item(String(TAB_LABELS[tab]))
+	_category_option.select(TAB_IDS.find(_active_tab))
+	_category_option.item_selected.connect(_on_category_option_selected)
+	_compact_nav_row.add_child(_category_option)
+	_compact_collapse_button = _make_button(_compact_nav_row, "Close", "ButtonCollapsePanelCompact", Callable(self, "_on_collapse_panel_pressed"), false, Vector2(76, 48))
+	_compact_collapse_button.add_theme_font_size_override("font_size", 14)
 	_tab_flow = GridContainer.new()
 	_tab_flow.name = &"TabButtons"
 	_tab_flow.columns = 4
@@ -605,6 +743,7 @@ func _build_theme_and_root() -> void:
 	_build_diagnostics_tab()
 	_show_tab(&"movement")
 	_set_ui_visible(true)
+	_bind_character_switcher()
 	_deferred_initial_layout()
 
 
@@ -617,35 +756,61 @@ func _deferred_initial_layout() -> void:
 
 
 static func compute_layout(screen_size: Vector2, safe: Rect2, touch_layout: Dictionary) -> Dictionary:
-	var margin := SAFE_MARGIN
+	var compact_landscape := screen_size.x > screen_size.y and screen_size.y <= 400.0
+	var margin := 8.0 if compact_landscape else SAFE_MARGIN
 	var available_width := maxf(280.0, safe.size.x - margin * 2.0)
-	var top_left := Vector2(safe.position.x + margin, safe.position.y + 8.0)
-	var top_rect := Rect2(top_left, Vector2(available_width, TOP_BAR_HEIGHT))
-	var panel_top := top_rect.end.y + 8.0
+	var top_height := 52.0 if compact_landscape else TOP_BAR_HEIGHT
+	var top_left := Vector2(safe.position.x + margin, safe.position.y + (5.0 if compact_landscape else 8.0))
+	var top_rect := Rect2(top_left, Vector2(available_width, top_height))
+	var base_panel_top := top_rect.end.y + (6.0 if compact_landscape else 8.0)
 	var jump_center: Vector2 = touch_layout.get("jump_center", Vector2(safe.end.x - 94.0, safe.end.y - 98.0))
 	var button_radius := float(touch_layout.get("button_radius", CharacterTouchControls.BUTTON_RADIUS))
-	var bottom_limit := jump_center.y - button_radius - 18.0
-	var panel_height := maxf(100.0, minf(bottom_limit - panel_top, 560.0))
-	panel_height = minf(panel_height, maxf(100.0, safe.end.y - 8.0 - panel_top))
-	var panel_width := minf(clampf(screen_size.x * 0.40, 360.0, 440.0), maxf(280.0, available_width * 0.56))
-	# On narrow/split-screen viewports the 56% preview cap would shrink the drawer
-	# below its control minimum. Reserve the tab content's measured chrome-free
-	# width (about 284px) when it fits; otherwise use all available width.
-	panel_width = maxf(panel_width, minf(312.0, available_width))
-	panel_width = minf(panel_width, available_width)
-	var tab_columns := 4 if panel_width >= 352.0 else 3
+	var panel_width := 0.0
+	if compact_landscape:
+		# Small landscape phones: cap the drawer under half the screen width so
+		# the character stays visible between the selector and the panel.
+		panel_width = clampf(available_width * 0.44, 250.0, 320.0)
+		panel_width = minf(panel_width, available_width)
+	else:
+		panel_width = minf(clampf(screen_size.x * 0.40, 360.0, 440.0), maxf(280.0, available_width * 0.56))
+		# On narrow/split-screen viewports the 56% preview cap would shrink the drawer
+		# below its control minimum. Reserve the tab content's measured chrome-free
+		# width (about 284px) when it fits; otherwise use all available width.
+		panel_width = maxf(panel_width, minf(312.0, available_width))
+		panel_width = minf(panel_width, available_width)
 	var panel_left := safe.end.x - margin - panel_width
+	var narrow_portrait := screen_size.x < 520.0 and not compact_landscape
+	var selector_height := 68.0 if compact_landscape else 78.0
+	var selector_rect := Rect2()
+	var panel_top := base_panel_top
+	if narrow_portrait:
+		selector_rect = Rect2(Vector2(safe.position.x + margin, top_rect.end.y + 8.0), Vector2(available_width, selector_height))
+		panel_top = selector_rect.end.y + 8.0
+	elif compact_landscape:
+		var selector_width := maxf(180.0, panel_left - margin - 6.0 - (safe.position.x + margin))
+		selector_rect = Rect2(Vector2(safe.position.x + margin, top_rect.end.y + 6.0), Vector2(selector_width, selector_height))
+	else:
+		var selector_width := maxf(200.0, panel_left - margin - 8.0 - (safe.position.x + margin))
+		selector_rect = Rect2(Vector2(safe.position.x + margin, top_rect.end.y + 8.0), Vector2(selector_width, selector_height))
+	var bottom_limit := jump_center.y - button_radius - (10.0 if compact_landscape else 18.0)
+	var min_panel_height := 96.0 if compact_landscape else 100.0
+	var panel_height := maxf(min_panel_height, minf(bottom_limit - panel_top, 560.0))
+	panel_height = minf(panel_height, maxf(min_panel_height, safe.end.y - margin - panel_top))
+	var tab_columns := 4 if panel_width >= 352.0 else 3
 	var panel_rect := Rect2(Vector2(panel_left, panel_top), Vector2(panel_width, panel_height))
-	var show_rect := Rect2(Vector2(safe.end.x - margin - 116.0, safe.position.y + 8.0), Vector2(116.0, 48.0))
-	var inspect_width := minf(404.0, available_width)
-	var inspect_rect := Rect2(Vector2(safe.position.x + margin, top_rect.end.y + 8.0), Vector2(inspect_width, TOP_BAR_HEIGHT))
+	var show_rect := Rect2(Vector2(safe.end.x - margin - 116.0, safe.position.y + (5.0 if compact_landscape else 8.0)), Vector2(116.0, 48.0))
+	var inspect_width := minf(300.0 if compact_landscape else 404.0, available_width)
+	var inspect_rect := Rect2(Vector2(safe.position.x + margin, top_rect.end.y + (6.0 if compact_landscape else 8.0)), Vector2(inspect_width, 54.0 if compact_landscape else TOP_BAR_HEIGHT))
 	return {
 		"top_bar": top_rect,
+		"selector": selector_rect,
 		"panel": panel_rect,
 		"show_button": show_rect,
 		"inspection_bar": inspect_rect,
 		"tab_columns": tab_columns,
-		"top_title_visible": screen_size.x >= 940.0,
+		"top_title_visible": screen_size.x >= 940.0 and not compact_landscape,
+		"compact_landscape": compact_landscape,
+		"compact_landscape_threshold_y": 400.0,
 	}
 
 
@@ -659,16 +824,66 @@ func _layout_ui() -> void:
 	var safe := MobileLayout.get_safe_rect(screen)
 	var touch_layout := _touch.get_touch_layout() if _touch != null else CharacterTouchControls.compute_layout(screen, safe)
 	var layout := compute_layout(screen, safe, touch_layout)
+	var compact_landscape := bool(layout.get("compact_landscape", false))
+	_set_compact_landscape(compact_landscape)
 	_set_rect(_top_bar, layout.get("top_bar", Rect2()) as Rect2)
 	if _top_title != null:
 		_top_title.visible = bool(layout.get("top_title_visible", true))
+	if _selector_bar != null:
+		_set_rect(_selector_bar, layout.get("selector", Rect2()) as Rect2)
 	_set_rect(_panel, layout.get("panel", Rect2()) as Rect2)
 	_set_rect(_show_button, layout.get("show_button", Rect2()) as Rect2)
 	_set_rect(_inspection_bar, layout.get("inspection_bar", Rect2()) as Rect2)
 	if _tab_flow != null:
 		_tab_flow.columns = int(layout.get("tab_columns", 4))
-	_set_compact_top_bar(screen.x < 400.0)
+	_set_compact_top_bar(screen.x < 400.0 or compact_landscape)
 	_sync_inspection_ui()
+
+
+func _set_compact_landscape(compact: bool) -> void:
+	if _compact_landscape_applied and _compact_landscape == compact:
+		return
+	_compact_landscape = compact
+	_compact_landscape_applied = true
+	if _panel != null:
+		if compact:
+			_panel.add_theme_stylebox_override("panel", _stylebox(PANEL_BG, Color(0.38, 0.40, 0.56, 0.92), 10, 8, 6))
+		else:
+			_panel.remove_theme_stylebox_override("panel")
+	if _top_bar != null:
+		if compact:
+			_top_bar.add_theme_stylebox_override("panel", _stylebox(PANEL_BG, Color(0.38, 0.40, 0.56, 0.92), 10, 8, 2))
+		else:
+			_top_bar.remove_theme_stylebox_override("panel")
+	if _inspection_bar != null:
+		if compact:
+			_inspection_bar.add_theme_stylebox_override("panel", _stylebox(PANEL_BG, Color(0.38, 0.40, 0.56, 0.92), 10, 8, 2))
+		else:
+			_inspection_bar.remove_theme_stylebox_override("panel")
+	if _compact_nav_row != null:
+		_compact_nav_row.visible = compact
+	if _tab_flow != null:
+		_tab_flow.visible = not compact
+	if _result_label != null:
+		_result_label.visible = not compact
+	if _scroll_content != null:
+		_scroll_content.add_theme_constant_override("separation", 6 if compact else 10)
+	if _selector_bar != null:
+		_selector_bar.set_compact_mode(compact)
+	if _category_option != null:
+		var tab_index := TAB_IDS.find(_active_tab)
+		if tab_index >= 0:
+			_category_option.select(tab_index)
+
+
+func _on_category_option_selected(index: int) -> void:
+	if index >= 0 and index < TAB_IDS.size():
+		_show_tab(TAB_IDS[index])
+
+
+func _on_selector_character_selected(character: CharacterController) -> void:
+	if character != null and character.get_character_definition() != null:
+		_show_result(CharacterCommandResult.accepted(&"character_activated", "Switched to %s." % character.get_character_definition().display_name, {"character_id": String(character.get_character_definition().character_id)}))
 
 
 func _set_compact_top_bar(compact: bool) -> void:
@@ -708,6 +923,10 @@ func _show_tab(tab: StringName) -> void:
 	var button := _tab_buttons.get(tab) as Button
 	if button != null and not button.button_pressed:
 		button.set_pressed_no_signal(true)
+	if _category_option != null:
+		var tab_index := TAB_IDS.find(tab)
+		if tab_index >= 0:
+			_category_option.select(tab_index)
 	cancel_panel_gestures()
 	if changed and _touch != null:
 		_touch.cancel_active_touches()
@@ -723,6 +942,8 @@ func _set_ui_visible(visible_value: bool) -> void:
 	_ui_visible = visible_value
 	_top_bar.visible = visible_value
 	_panel.visible = visible_value and not _panel_collapsed
+	if _selector_bar != null:
+		_selector_bar.visible = visible_value
 	_show_button.visible = not visible_value
 	if _expand_panel_button != null:
 		_expand_panel_button.visible = visible_value and _panel_collapsed
@@ -823,6 +1044,10 @@ func _sync_inspection_ui() -> void:
 			_inspect_button.custom_minimum_size = Vector2(112 if inspecting else 102, 48)
 	if _inspection_bar != null:
 		_inspection_bar.visible = _ui_visible and inspecting
+	if _selector_bar != null:
+		# Keep the clean inspection stage unobstructed; the selector returns as
+		# soon as inspection mode exits.
+		_selector_bar.visible = _ui_visible and not inspecting
 	if _inspection_zoom_label != null and _camera != null:
 		_inspection_zoom_label.text = "View %.2f m" % _camera.GetTargetDistance()
 
@@ -1342,7 +1567,12 @@ func _build_customize_tab() -> void:
 	_customize_summary = _label("", "CustomizeSummary", 15, TEXT_COLOR)
 	holder.add_child(_customize_summary)
 	if _appearance == null:
-		_note(holder, "Appearance controls are unavailable in this scene.")
+		var active_name := "This character"
+		if _player != null and _player.get_character_definition() != null:
+			active_name = _player.get_character_definition().display_name
+		_customize_summary.text = "%s uses procedural visuals; appearance controls are unavailable." % active_name
+		var unavailable_note := _note(holder, "Switch to a character with authored visuals to edit outfits, colors and body shape.")
+		unavailable_note.name = &"CustomizeUnavailable"
 		return
 	var presets := _collapsible_section(holder, "Saved looks", "customize_presets", true)
 	var preset_flow := HFlowContainer.new()
