@@ -132,6 +132,43 @@ def main() -> int:
     )
     check("character_input_driver.gd" in player_scene, "desktop/gamepad input adapter remains separate")
 
+    for action_script in (
+        "character_action_definition.gd",
+        "character_action_library.gd",
+        "character_action_request.gd",
+        "character_action_instance.gd",
+        "character_action_runtime.gd",
+    ):
+        check(
+            (ROOT / "scripts/character" / action_script).is_file(),
+            f"Action SDK script exists: {action_script}",
+        )
+    action_library_path = ROOT / "data/actions/universal_actions.tres"
+    check(
+        action_library_path.is_file()
+        and 'script_class="CharacterActionLibrary"' in action_library_path.read_text(encoding="utf-8")
+        and 'action_id = &"wave"' in action_library_path.read_text(encoding="utf-8"),
+        "universal Action SDK library resource is authored",
+    )
+    for definition_name in ("rosalie_blackwood.tres", "scout_mannequin.tres"):
+        definition_text = (ROOT / "data/characters" / definition_name).read_text(encoding="utf-8")
+        check(
+            "res://data/actions/universal_actions.tres" in definition_text
+            and "supported_actions" in definition_text,
+            f"{definition_name} declares its Action SDK library and supported actions",
+        )
+    ui_script = (ROOT / "scripts/character/playground_ui.gd").read_text(encoding="utf-8")
+    check(
+        "ButtonAction_" in ui_script and "ActionStatus" in ui_script and "&\"actions\"" in ui_script,
+        "playground UI exposes the Actions tab and per-action controls",
+    )
+    generator_script = (ROOT / "tools/generate_character_definitions.gd").read_text(encoding="utf-8")
+    check(
+        "_build_universal_action_library" in generator_script
+        and "ACTION_LIBRARY_PATH" in generator_script,
+        "definition generator authors the universal action library",
+    )
+
     for marker in (
         "workflow_dispatch:",
         "Godot_v${GODOT_RELEASE}_linux.x86_64.zip",

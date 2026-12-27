@@ -1,0 +1,148 @@
+[gd_resource type="Resource" script_class="CharacterActionLibrary" format=3]
+
+[ext_resource type="Script" path="res://scripts/character/character_action_definition.gd" id="1_gruuk"]
+[ext_resource type="Script" path="res://scripts/character/character_action_library.gd" id="2_03k12"]
+
+[sub_resource type="Resource" id="Resource_4llg8"]
+script = ExtResource("1_gruuk")
+action_id = &"jump"
+display_name = "Jump"
+category = &"locomotion"
+description = "Launch a grounded jump through the controller."
+priority = 20
+requires_capability = &"can_jump"
+requires_grounded = true
+steps = Array[Dictionary]([{
+"command": "jump",
+"kind": "controller"
+}])
+
+[sub_resource type="Resource" id="Resource_q7gfl"]
+script = ExtResource("1_gruuk")
+action_id = &"dash"
+display_name = "Dash"
+category = &"locomotion"
+description = "Burst forward at dash speed for the configured duration. Committed once launched."
+priority = 25
+interruptible = false
+cancelable = false
+requires_capability = &"can_dash"
+steps = Array[Dictionary]([{
+"await": "dash_complete",
+"command": "dash",
+"direction": Vector3(0, 0, 1),
+"kind": "controller"
+}])
+
+[sub_resource type="Resource" id="Resource_5hv3v"]
+script = ExtResource("1_gruuk")
+action_id = &"walk_forward"
+display_name = "Walk Forward"
+category = &"locomotion"
+description = "Walk a bounded distance toward the current facing direction using local MoveTo."
+priority = 15
+requires_capability = &"can_move_to"
+requires_grounded = true
+parameters = {
+"distance": {
+"default": 2.0,
+"max": 5.0,
+"min": 0.25,
+"type": "float"
+},
+"speed": {
+"default": 1.4,
+"max": 2.4,
+"min": 0.4,
+"type": "float"
+}
+}
+steps = Array[Dictionary]([{
+"await": "move_to_complete",
+"command": "move_to",
+"direction": Vector3(0, 0, 1),
+"distance_param": "distance",
+"kind": "controller",
+"speed_param": "speed"
+}])
+
+[sub_resource type="Resource" id="Resource_tqn4m"]
+script = ExtResource("1_gruuk")
+action_id = &"wave"
+display_name = "Wave"
+category = &"gesture"
+description = "Raise the right arm in a friendly wave using semantic bone roles."
+priority = 10
+steps = Array[Dictionary]([{
+"blend_in": 0.18,
+"blend_out": 0.2,
+"duration": 1.1,
+"kind": "pose",
+"roles": {
+&"head": Vector3(0, 12, 0),
+&"lower_arm_right": Vector3(-55, 0, 0),
+&"upper_arm_right": Vector3(0, 0, -80)
+}
+}])
+
+[sub_resource type="Resource" id="Resource_5qrul"]
+script = ExtResource("1_gruuk")
+action_id = &"nod"
+display_name = "Nod"
+category = &"gesture"
+description = "Small acknowledging head and neck nod."
+priority = 5
+steps = Array[Dictionary]([{
+"blend_in": 0.12,
+"blend_out": 0.16,
+"duration": 0.55,
+"kind": "pose",
+"roles": {
+&"head": Vector3(18, 0, 0),
+&"neck": Vector3(8, 0, 0)
+}
+}])
+
+[sub_resource type="Resource" id="Resource_jh4dp"]
+script = ExtResource("1_gruuk")
+action_id = &"bow"
+display_name = "Bow"
+category = &"emote"
+description = "Grounded idle bow bending at the waist and ribcage with a level head."
+priority = 8
+requires_grounded = true
+requires_idle = true
+steps = Array[Dictionary]([{
+"blend_in": 0.18,
+"blend_out": 0.22,
+"duration": 1.0,
+"kind": "pose",
+"roles": {
+&"head": Vector3(-12, 0, 0),
+&"ribcage": Vector3(24, 0, 0),
+&"waist": Vector3(16, 0, 0)
+}
+}])
+
+[sub_resource type="Resource" id="Resource_8vyef"]
+script = ExtResource("1_gruuk")
+action_id = &"present_pose"
+display_name = "Present Pose"
+category = &"emote"
+description = "Open both arms outward with a slight head tilt to present the character. Declared only where the character opts in."
+priority = 12
+steps = Array[Dictionary]([{
+"blend_in": 0.2,
+"blend_out": 0.24,
+"duration": 1.0,
+"kind": "pose",
+"roles": {
+&"head": Vector3(0, -10, 0),
+&"upper_arm_left": Vector3(0, 0, 35),
+&"upper_arm_right": Vector3(0, 0, -35)
+}
+}])
+
+[resource]
+script = ExtResource("2_03k12")
+actions = Array[ExtResource("1_gruuk")]([SubResource("Resource_4llg8"), SubResource("Resource_q7gfl"), SubResource("Resource_5hv3v"), SubResource("Resource_tqn4m"), SubResource("Resource_5qrul"), SubResource("Resource_jh4dp"), SubResource("Resource_8vyef")])

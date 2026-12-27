@@ -11,6 +11,7 @@ extends Resource
 
 const SCHEMA_VERSION: int = 1
 const DEFAULT_MOVEMENT_SPEED_FALLBACK: float = 4.8
+const DEFAULT_ACTION_LIBRARY_PATH: String = "res://data/actions/universal_actions.tres"
 
 const REQUIRED_BONE_ROLES: Array[StringName] = [
 	&"root", &"torso", &"pelvis", &"waist", &"ribcage", &"neck", &"head",
@@ -84,6 +85,37 @@ const REQUIRED_BONE_ROLES: Array[StringName] = [
 @export var run_cycle_speed_scale: float = 2.15
 @export var sprint_cycle_speed_scale: float = 2.6
 @export var min_cycle_speed_scale: float = 0.65
+
+@export_category("Action SDK")
+## Resource path for the reusable CharacterActionLibrary. If empty the default
+## universal library path is used; an embedded `action_library` reference takes
+## precedence so custom/imported definitions can ship an inline library.
+@export var action_library_path: String = DEFAULT_ACTION_LIBRARY_PATH
+## Optional direct library reference (for example an embedded custom library).
+@export var action_library: CharacterActionLibrary
+## Action ids this character declares support for. Empty inherits every action
+## in the resolved library. Unsupported ids fail with an explanation.
+@export var supported_actions: Array[StringName] = []
+
+
+func get_action_library_path() -> String:
+	var trimmed := action_library_path.strip_edges()
+	return trimmed if trimmed != "" else DEFAULT_ACTION_LIBRARY_PATH
+
+
+func resolve_action_library() -> CharacterActionLibrary:
+	## Prefer the direct resource reference when present, otherwise load the
+	## authored library path on demand (like the visual scene).
+	if action_library != null:
+		return action_library
+	var path := get_action_library_path()
+	if path == "" or not ResourceLoader.exists(path):
+		return null
+	return load(path) as CharacterActionLibrary
+
+
+func has_supported_action(action_id: StringName) -> bool:
+	return action_id != &"" and (supported_actions.is_empty() or supported_actions.has(action_id))
 
 
 func get_bone_name(role: StringName, fallback: StringName = &"") -> StringName:
@@ -192,6 +224,15 @@ func sanitized_copy() -> CharacterDefinition:
 		if logical != &"" and clip_name != "":
 			cleaned_clips[logical] = StringName(clip_name)
 	copy.animation_clips = cleaned_clips
+	copy.action_library_path = copy.get_action_library_path()
+	if copy.action_library != null:
+		copy.action_library = copy.action_library.sanitized_copy()
+	var cleaned_supported: Array[StringName] = []
+	for action_key in copy.supported_actions:
+		var action_name := StringName(String(action_key).strip_edges())
+		if action_name != &"" and not cleaned_supported.has(action_name):
+			cleaned_supported.append(action_name)
+	copy.supported_actions = cleaned_supported
 	return copy
 
 
@@ -242,6 +283,9 @@ func describe() -> Dictionary:
 		"joint_profiles": joint_profiles.size(),
 		"animation_clips": animation_clips.duplicate(true),
 		"visual_scene": get_visual_scene_path(),
+		"action_library_path": get_action_library_path(),
+		"action_library_embedded": action_library != null,
+		"supported_actions": supported_actions.duplicate(),
 	}
 
 

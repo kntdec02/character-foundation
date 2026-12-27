@@ -43,6 +43,7 @@ var _model_pivot: CharacterRig
 var _collision: CollisionShape3D
 var _camera_rig: OrbitCameraRig
 var _locomotion: LocomotionAnimator
+var _action_runtime: CharacterActionRuntime
 
 var _input_direction: Vector3 = Vector3.ZERO
 var _move_throttle: float = 0.0
@@ -187,6 +188,20 @@ func _bind_and_configure() -> void:
 	_was_on_floor = _ground.grounded
 	_last_balance_state = _balance.get_state_name()
 	_current_state = STATE_IDLE
+	_ensure_action_runtime()
+
+
+func _ensure_action_runtime() -> CharacterActionRuntime:
+	## The Action SDK runtime is a per-character child node created on demand.
+	## It owns no physics state of its own: commands go through the public
+	## controller API and poses through the rig action layer.
+	if _action_runtime != null and is_instance_valid(_action_runtime):
+		return _action_runtime
+	_action_runtime = CharacterActionRuntime.new()
+	_action_runtime.name = &"ActionRuntime"
+	add_child(_action_runtime)
+	_action_runtime.configure(self)
+	return _action_runtime
 
 
 func _apply_config_properties() -> void:
@@ -780,6 +795,28 @@ func Climb(_direction: Vector3 = Vector3.ZERO, _height: float = 1.0) -> Characte
 	return _finish(CharacterCommandResult.unsupported(&"climb_not_implemented", "Climb is not implemented for this character foundation.", {"can_climb": movement_config.can_climb}))
 
 
+func RequestAction(action_id: StringName, parameters: Dictionary = {}, requester: StringName = &"api") -> CharacterCommandResult:
+	## High-level Action SDK request: intent -> validation -> physical
+	## execution -> animation presentation -> observed outcome. Returns the
+	## validation/start result; follow the instance returned in context for
+	## terminal completion/failure/interruption (and runtime signals).
+	return get_action_runtime().submit(action_id, parameters, requester)
+
+
+func CancelAction() -> CharacterCommandResult:
+	## Cancels the active action when the action policy allows it. Teleport and
+	## character deactivation force interruption regardless of this policy.
+	return get_action_runtime().cancel_active_action()
+
+
+func InterruptActions(reason: StringName, message: String = "", context: Dictionary = {}) -> CharacterCommandResult:
+	return get_action_runtime().force_interrupt_active(reason, message, context)
+
+
+func get_action_runtime() -> CharacterActionRuntime:
+	return _ensure_action_runtime()
+
+
 func TeleportTo(target_position: Vector3, yaw_degrees: float = NAN) -> CharacterCommandResult:
 	## Administrative reset used by the playground's safe spawn. Not part of
 	## normal movement; checks finite input and clears all active motion.
@@ -787,6 +824,8 @@ func TeleportTo(target_position: Vector3, yaw_degrees: float = NAN) -> Character
 		return _finish(CharacterCommandResult.blocked(&"invalid_target", "Teleport position must be finite."))
 	if not is_nan(yaw_degrees) and not is_finite(yaw_degrees):
 		return _finish(CharacterCommandResult.blocked(&"invalid_yaw", "Teleport yaw must be finite or omitted."))
+	if _action_runtime != null and is_instance_valid(_action_runtime):
+		_action_runtime.force_interrupt_active(&"teleported", "Action interrupted by TeleportTo().", {"target": target_position})
 	_cancel_move_to_if_any(&"cancelled", "MoveTo was cancelled by TeleportTo().")
 	_follow_target = null
 	_clear_move_intent()

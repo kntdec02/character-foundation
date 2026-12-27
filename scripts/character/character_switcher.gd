@@ -89,6 +89,9 @@ func activate(character: CharacterController, transfer_transform: bool = true) -
 		transfer_yaw = previous.get_facing_yaw_degrees()
 		previous.Stop()
 		previous.velocity = Vector3.ZERO
+		var previous_runtime := previous.get_action_runtime()
+		if previous_runtime != null and previous_runtime.is_active():
+			previous_runtime.force_interrupt_active(&"character_deactivated", "Action interrupted because the character was deactivated.", {"character_id": String(previous.get_character_definition().character_id)})
 		_set_stack_active(previous, false)
 	_set_stack_active(character, true)
 	if previous != null and transfer_transform:

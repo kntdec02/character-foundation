@@ -103,6 +103,17 @@ func _guard_frames(count: int) -> void:
 		await _guard_frame()
 
 
+func _guard_frames_for(target_rig: CharacterRig, count: int) -> void:
+	# Use when the rig under test is not the globally active Rosalie (for
+	# example Scout while Rosalie is disabled and emits no modifier passes).
+	if target_rig == null:
+		return
+	for i in count:
+		for guard in target_rig.get_guards():
+			if guard != null and guard.is_inside_tree() and guard.can_process():
+				await guard.modification_processed
+
+
 func _force_guard_eval(dt: float = 1.0) -> void:
 	for guard in rig.get_guards():
 		guard._process_modification_with_delta(dt)
@@ -319,11 +330,12 @@ func _run() -> void:
 	await _test_ui_and_debug()
 	await _test_mobile_panel_gestures()
 	await _test_universal_definitions()
+	await _test_action_sdk()
 	await _test_jump_animation()
 	await _test_selector_and_mobile_ux()
 	await _test_cleanup_checks()
-	if _check(_completed_sections == 15, "all 15 test sections reached their completion sentinel without a runtime abort (%d/15)" % _completed_sections):
-		print("SENTINELS: 15/15 test sections reached their completion sentinel.")
+	if _check(_completed_sections == 16, "all 16 test sections reached their completion sentinel without a runtime abort (%d/16)" % _completed_sections):
+		print("SENTINELS: 16/16 test sections reached their completion sentinel.")
 	_finish()
 
 
@@ -2591,9 +2603,9 @@ func _test_ui_and_debug() -> void:
 	var panel := ui.get_panel()
 	var show_button := _ui_find("ButtonShowUI") as Button
 	_check(ui_root != null and top_bar != null and panel != null and show_button != null, "UI root, top bar, main panel and show button exist")
-	var expected_tabs: Array[StringName] = [&"movement", &"camera", &"body_pose", &"customize", &"model", &"graphics", &"diagnostics"]
-	_check(Array(CharacterPlaygroundUI.TAB_IDS) == Array(expected_tabs), "UI exposes the seven mobile-first categories including Model & Clothing in order")
-	for expected_pair in [[&"movement", "Movement"], [&"camera", "Camera"], [&"body_pose", "Body & Pose"], [&"customize", "Customize"], [&"model", "Model"], [&"graphics", "Graphics"], [&"diagnostics", "Diagnostics"]]:
+	var expected_tabs: Array[StringName] = [&"movement", &"actions", &"camera", &"body_pose", &"customize", &"model", &"graphics", &"diagnostics"]
+	_check(Array(CharacterPlaygroundUI.TAB_IDS) == Array(expected_tabs), "UI exposes the eight mobile-first categories including Actions and Model & Clothing in order")
+	for expected_pair in [[&"movement", "Movement"], [&"actions", "Actions"], [&"camera", "Camera"], [&"body_pose", "Body & Pose"], [&"customize", "Customize"], [&"model", "Model"], [&"graphics", "Graphics"], [&"diagnostics", "Diagnostics"]]:
 		var category_button := _ui_find("Tab_%s" % String(expected_pair[0])) as Button
 		_check(category_button != null and category_button.text == String(expected_pair[1]), "category tab '%s' uses understandable label '%s'" % [String(expected_pair[0]), String(expected_pair[1])])
 	var safe_de_reset := _ui_find("ButtonSafeReset") as Button
@@ -2607,6 +2619,7 @@ func _test_ui_and_debug() -> void:
 	# Every tab button switches content and refreshes a populated status label.
 	var tab_status_labels := {
 		&"movement": "MovementStatus",
+		&"actions": "ActionStatus",
 		&"camera": "CameraStatus",
 		&"body_pose": "PoseSummary",
 		&"customize": "CustomizeSummary",
@@ -3345,7 +3358,7 @@ func _test_mobile_panel_gestures() -> void:
 				reset_issues.append("%s/%s %.0f>%.0f" % [String(tab), String(button.name), need, button.size.x])
 	_check(min_width_issues.is_empty(), "every tab content fits a 360px-wide phone drawer (min widths <=320px) (%s)" % ", ".join(min_width_issues))
 	_check(horizontal_issues.is_empty(), "no visible tab controls extend past the panel scroll viewport (%s)" % ", ".join(horizontal_issues.slice(0, 5)))
-	_check(clipped_buttons.is_empty(), "no button or checkbox labels are truncated across all seven tabs (%s)" % ", ".join(clipped_buttons.slice(0, 6)))
+	_check(clipped_buttons.is_empty(), "no button or checkbox labels are truncated across all eight tabs (%s)" % ", ".join(clipped_buttons.slice(0, 6)))
 	_check(reset_issues.is_empty(), "all Reset buttons fit their full label with 48px targets (%s)" % ", ".join(reset_issues))
 
 	var tab_flow := _ui_find("TabButtons") as GridContainer
@@ -3368,7 +3381,7 @@ func _test_mobile_panel_gestures() -> void:
 		var horizontal_padding := tab_button.get_theme_stylebox("normal").get_minimum_size().x
 		if tab_button.custom_minimum_size.y < 48.0 or text_w + horizontal_padding > compact_cell_width:
 			tab_label_issues.append("%s w=%.0f" % [String(tab), text_w])
-	_check(tab_label_issues.is_empty(), "all seven tab labels (including Body & Pose/Diagnostics) fit a 360px drawer without clipping (%s)" % ", ".join(tab_label_issues))
+	_check(tab_label_issues.is_empty(), "all eight tab labels (including Actions/Body & Pose/Diagnostics) fit a 360px drawer without clipping (%s)" % ", ".join(tab_label_issues))
 	var compact_counter := 0
 	ui.call("_set_compact_top_bar", true)
 	ui.call("_sync_inspection_ui")
@@ -3962,6 +3975,688 @@ func _test_universal_definitions() -> void:
 	_section_done()
 
 
+func _instance_has_transition(inst: CharacterActionInstance, state_name: String, reason: StringName = &"") -> bool:
+	if inst == null:
+		return false
+	for entry in inst.transitions:
+		if String(entry.get("state", "")) == state_name and (reason == &"" or StringName(String(entry.get("reason", ""))) == reason):
+			return true
+	return false
+
+
+func _test_action_sdk() -> void:
+	_section("Action SDK: definitions, validation, execution, poses, interruption and UI")
+	await _reset_player()
+	_track_user_save_once()
+	var library := load("res://data/actions/universal_actions.tres") as CharacterActionLibrary
+	if not _check(library != null and player != null, "universal action library resource resolves"):
+		_section_done()
+		return
+	var expected_ids: Array[StringName] = [&"jump", &"dash", &"walk_forward", &"wave", &"nod", &"bow", &"present_pose"]
+	_expect(library.validate(), CharacterCommandResult.Status.ACCEPTED, &"action_library_valid", "universal action library validates")
+	_check(library.library_id == &"universal_actions" and library.get_action_ids() == expected_ids, "universal library exposes the seven data-authored actions in order")
+	_check(library.has_action(&"wave") and not library.has_action(&"missing") and library.get_action(&"missing") == null, "library lookup distinguishes known and unknown action ids")
+	var library_desc := library.describe()
+	_check(String(library_desc.get("library_id", "")) == "universal_actions" and (library_desc.get("actions", []) as Array).size() == 7 and library_desc.get("action_ids") == expected_ids, "library describe exposes identity and ordered action descriptors")
+
+	var jump_def := library.get_action(&"jump")
+	var dash_def := library.get_action(&"dash")
+	var walk_def := library.get_action(&"walk_forward")
+	var wave_def := library.get_action(&"wave")
+	var nod_def := library.get_action(&"nod")
+	var bow_def := library.get_action(&"bow")
+	var present_def := library.get_action(&"present_pose")
+	for def in [jump_def, dash_def, walk_def, wave_def, nod_def, bow_def, present_def]:
+		if not _check(def != null, "universal action definition exists"):
+			_section_done()
+			return
+		_expect(def.validate(), CharacterCommandResult.Status.ACCEPTED, &"action_valid", "action '%s' validates structurally" % String(def.action_id))
+	_check(jump_def.priority == 20 and jump_def.requires_capability == &"can_jump" and jump_def.requires_grounded and not jump_def.requires_idle, "jump declares priority, can_jump capability and grounded precondition")
+	_check(dash_def.priority == 25 and dash_def.requires_capability == &"can_dash" and not dash_def.interruptible and not dash_def.cancelable, "dash declares committed, non-cancelable policy")
+	_check(walk_def.priority == 15 and walk_def.requires_capability == &"can_move_to" and walk_def.requires_grounded, "walk_forward declares bounded local MoveTo requirements")
+	var walk_defaults := walk_def.get_default_parameters()
+	_check(walk_def.parameters.size() == 2 and is_equal_approx(float(walk_defaults.get(&"distance", 0.0)), 2.0) and is_equal_approx(float(walk_defaults.get(&"speed", 0.0)), 1.4), "walk_forward declares distance and speed parameter defaults")
+	_check(wave_def.priority == 10 and nod_def.priority == 5 and bow_def.priority == 8 and present_def.priority == 12, "gesture/emote priorities are authored in data")
+	_check(bow_def.requires_grounded and bow_def.requires_idle and not wave_def.requires_grounded and not wave_def.requires_idle, "bow requires grounded idle stance; wave is an upper-body gesture")
+	var nod_desc := nod_def.describe()
+	_check(String(nod_desc.get("action_id", "")) == "nod" and String(nod_desc.get("category", "")) == "gesture" and int(nod_desc.get("steps", 0)) == 1 and (nod_desc.get("parameter_names", []) as Array).is_empty(), "action describe reports identity, category, step count and parameter names")
+
+	# Parameter schemas: typed defaults, normalization, clamping and structured errors.
+	var probe := CharacterActionDefinition.new()
+	probe.action_id = &"probe"
+	probe.display_name = "Probe"
+	probe.parameters = {
+		"ratio": {"type": "float", "default": 0.5, "min": 0.0, "max": 1.0},
+		"count": {"type": "int", "default": 3, "min": 1, "max": 5},
+		"enabled": {"type": "bool", "default": true},
+		"dir": {"type": "vector3", "default": Vector3(3, 4, 0), "max_length": 2.0},
+		"label": {"type": "string", "default": "  longvalue  ", "max_length": 4},
+	}
+	probe.steps = [{"kind": "wait", "duration": 0.05}]
+	_expect(probe.validate(), CharacterCommandResult.Status.ACCEPTED, &"action_valid", "probe action with all parameter types validates")
+	var probe_defaults := probe.get_default_parameters()
+	var default_dir := probe_defaults.get(&"dir", Vector3.ZERO) as Vector3
+	_check(is_equal_approx(float(probe_defaults.get(&"ratio", -1.0)), 0.5) and int(probe_defaults.get(&"count", 0)) == 3 and bool(probe_defaults.get(&"enabled", false)), "parameter defaults expose float/int/bool values")
+	_check_vec(default_dir, Vector3(1.2, 1.6, 0.0), 0.001, "vector3 default is clamped to its max_length")
+	_check(String(probe_defaults.get(&"label", "")) == "long", "string default is trimmed and length-limited")
+	var clean_probe := probe.sanitized_copy()
+	_check(clean_probe.parameters[&"label"].get("default") == "long" and clean_probe.parameters[&"ratio"].get("type") == "float", "sanitized action copy stores cleaned parameter schemas")
+	var empty_norm := probe.normalize_parameters({})
+	_expect(empty_norm.get("result") as CharacterCommandResult, CharacterCommandResult.Status.ACCEPTED, &"parameters_valid", "empty parameters use schema defaults")
+	var empty_params := empty_norm.get("parameters", {}) as Dictionary
+	_check(is_equal_approx(float(empty_params.get(&"ratio", -1.0)), 0.5) and int(empty_params.get(&"count", 0)) == 3 and bool(empty_params.get(&"enabled", false)) and String(empty_params.get(&"label", "")) == "long", "normalized defaults match cleaned schema values")
+	var clamped_norm := probe.normalize_parameters({" ratio ": 2.0, "count": 0, "dir": Vector3(0, 0, 5), "label": "  abcdefgh "})
+	_expect(clamped_norm.get("result") as CharacterCommandResult, CharacterCommandResult.Status.CLAMPED, &"parameters_clamped", "out-of-range parameters clamp deterministically")
+	var clamped_params := clamped_norm.get("parameters", {}) as Dictionary
+	var clamped_dir := clamped_params.get(&"dir", Vector3.ZERO) as Vector3
+	var clamped_result := clamped_norm.get("result") as CharacterCommandResult
+	_check(is_equal_approx(float(clamped_params.get(&"ratio", -1.0)), 1.0) and int(clamped_params.get(&"count", 0)) == 1 and bool(clamped_params.get(&"enabled", false)), "clamped float/int parameters apply min/max and keep defaults")
+	_check_vec(clamped_dir, Vector3(0, 0, 2), 0.001, "clamped vector3 parameter is limited by max_length")
+	_check(String(clamped_params.get(&"label", "")) == "abcd", "string parameter is trimmed then truncated")
+	_check((clamped_result.context.get("clamped", []) as Array).size() == 4, "clamp report lists each changed supplied parameter")
+	var rounded_norm := probe.normalize_parameters({"count": 2.6})
+	_expect(rounded_norm.get("result") as CharacterCommandResult, CharacterCommandResult.Status.ACCEPTED, &"parameters_valid", "in-range integral float rounds to int parameter")
+	_check(int((rounded_norm.get("parameters", {}) as Dictionary).get(&"count", 0)) == 3, "int parameter rounds to nearest integer")
+	var unknown_norm := probe.normalize_parameters({"bogus": 1})
+	var unknown_norm_result := unknown_norm.get("result") as CharacterCommandResult
+	_expect(unknown_norm_result, CharacterCommandResult.Status.BLOCKED, &"unknown_parameter", "unknown parameter is rejected")
+	_check(unknown_norm_result != null and unknown_norm_result.message.contains("Allowed parameters") and (unknown_norm_result.context.get("allowed", []) as Array).size() == 5, "unknown parameter error lists allowed names")
+	_expect(probe.normalize_parameters({"ratio": "high"}).get("result") as CharacterCommandResult, CharacterCommandResult.Status.BLOCKED, &"invalid_parameter", "float parameter rejects wrong type")
+	_expect(probe.normalize_parameters({"count": true}).get("result") as CharacterCommandResult, CharacterCommandResult.Status.BLOCKED, &"invalid_parameter", "int parameter rejects bool")
+	_expect(probe.normalize_parameters({"enabled": 1}).get("result") as CharacterCommandResult, CharacterCommandResult.Status.BLOCKED, &"invalid_parameter", "bool parameter rejects int")
+	_expect(probe.normalize_parameters({"dir": 1.0}).get("result") as CharacterCommandResult, CharacterCommandResult.Status.BLOCKED, &"invalid_parameter", "vector3 parameter rejects scalar")
+	_expect(probe.normalize_parameters({"label": 5}).get("result") as CharacterCommandResult, CharacterCommandResult.Status.BLOCKED, &"invalid_parameter", "string parameter rejects int")
+	_expect(probe.normalize_parameters({"ratio": NAN}).get("result") as CharacterCommandResult, CharacterCommandResult.Status.BLOCKED, &"invalid_parameter", "float parameter rejects non-finite NAN")
+	_expect(probe.normalize_parameters({"dir": Vector3(INF, 0, 0)}).get("result") as CharacterCommandResult, CharacterCommandResult.Status.BLOCKED, &"invalid_parameter", "vector3 parameter rejects non-finite INF")
+
+	# Structural validation of definitions and libraries.
+	var invalid := CharacterActionDefinition.new()
+	_expect(invalid.validate(), CharacterCommandResult.Status.BLOCKED, &"missing_action_id", "definition without action_id is rejected")
+	invalid.action_id = &"bad"
+	_expect(invalid.validate(), CharacterCommandResult.Status.BLOCKED, &"missing_steps", "definition without steps is rejected")
+	invalid.steps = [{"kind": "dance"}]
+	_expect(invalid.validate(), CharacterCommandResult.Status.BLOCKED, &"invalid_step_kind", "unsupported step kind is rejected")
+	invalid.steps = [{"kind": "controller", "command": "fly"}]
+	_expect(invalid.validate(), CharacterCommandResult.Status.BLOCKED, &"invalid_step_command", "unsupported controller step command is rejected")
+	invalid.steps = [{"kind": "controller", "command": "move_to", "await": "immediate"}]
+	_expect(invalid.validate(), CharacterCommandResult.Status.BLOCKED, &"invalid_await_mode", "move_to requires await move_to_complete")
+	invalid.steps = [{"kind": "controller", "command": "jump", "await": "dash_complete"}]
+	_expect(invalid.validate(), CharacterCommandResult.Status.BLOCKED, &"invalid_await_mode", "dash_complete only applies to dash")
+	invalid.steps = [{"kind": "pose", "roles": {}}]
+	_expect(invalid.validate(), CharacterCommandResult.Status.BLOCKED, &"invalid_step_pose", "pose step without roles is rejected")
+	invalid.steps = [{"kind": "pose", "roles": {"head": Vector3(INF, 0, 0)}}]
+	_expect(invalid.validate(), CharacterCommandResult.Status.BLOCKED, &"invalid_step_pose", "pose step rejects non-finite role rotation")
+	invalid.steps = [{"kind": "pose", "roles": {"head": Vector3.ZERO}, "duration": NAN}]
+	_expect(invalid.validate(), CharacterCommandResult.Status.BLOCKED, &"invalid_step_duration", "pose step rejects non-finite duration")
+	invalid.steps = [{"kind": "pose", "roles": {"head": Vector3.ZERO}, "duration": 1.0, "blend_in": -0.1}]
+	_expect(invalid.validate(), CharacterCommandResult.Status.BLOCKED, &"invalid_step_blend", "pose step rejects negative blend")
+	invalid.steps = [{"kind": "wait", "duration": 0.0}]
+	_expect(invalid.validate(), CharacterCommandResult.Status.BLOCKED, &"invalid_step_duration", "wait step requires positive duration")
+	invalid.steps = [{"kind": "wait", "duration": 31.0}]
+	_expect(invalid.validate(), CharacterCommandResult.Status.BLOCKED, &"invalid_step_duration", "wait step duration is capped at 30 seconds")
+	invalid.steps = [{"kind": "wait", "duration": 0.05}]
+	invalid.parameters = {"bad": {"type": "color"}}
+	_expect(invalid.validate(), CharacterCommandResult.Status.BLOCKED, &"invalid_parameter_schema", "unsupported parameter schema type is rejected")
+	invalid.parameters = {"range": {"type": "float", "min": 5.0, "max": 1.0}}
+	_expect(invalid.validate(), CharacterCommandResult.Status.BLOCKED, &"invalid_parameter_schema", "inverted parameter min/max is rejected")
+	invalid.parameters = {}
+	invalid.steps = [
+		{"kind": "wait", "duration": 0.05},
+		{"kind": "pose", "roles": {"head": Vector3(5, 0, 0)}, "duration": 0.1, "blend_in": 0.02, "blend_out": 0.02},
+		{"kind": "controller", "command": "face", "direction": Vector3(0, 0, 1), "await": "immediate"},
+		{"kind": "controller", "command": "stop", "await": "immediate"},
+	]
+	_expect(invalid.validate(), CharacterCommandResult.Status.ACCEPTED, &"action_valid", "multi-step wait/pose/face/stop action validates")
+
+	var empty_lib := CharacterActionLibrary.new()
+	empty_lib.library_id = &""
+	_expect(empty_lib.validate(), CharacterCommandResult.Status.BLOCKED, &"missing_library_id", "empty library without id is rejected")
+	empty_lib.library_id = &"test_empty"
+	_expect(empty_lib.validate(), CharacterCommandResult.Status.BLOCKED, &"empty_action_library", "library without actions is rejected")
+	var bad_lib := CharacterActionLibrary.new()
+	bad_lib.library_id = &"test_bad"
+	bad_lib.actions = [probe.sanitized_copy() as CharacterActionDefinition, probe.sanitized_copy() as CharacterActionDefinition]
+	_expect(bad_lib.validate(), CharacterCommandResult.Status.BLOCKED, &"duplicate_action_id", "library rejects duplicate action ids")
+	bad_lib.actions = [null]
+	_expect(bad_lib.validate(), CharacterCommandResult.Status.BLOCKED, &"null_action", "library rejects null action entries")
+
+	# Data-driven declarations on both characters.
+	var ros_def: CharacterDefinition = player.get_character_definition()
+	_check(ros_def != null and ros_def.get_action_library_path() == CharacterDefinition.DEFAULT_ACTION_LIBRARY_PATH and ros_def.resolve_action_library() != null, "Rosalie definition resolves the universal action library path")
+	_check(ros_def != null and ros_def.action_library != null and ros_def.has_supported_action(&"present_pose") and ros_def.has_supported_action(&"wave") and ros_def.has_supported_action(&"bow"), "Rosalie declares support for jump/dash/walk/gestures/emote including present_pose")
+	var ros_sanitized := ros_def.sanitized_copy()
+	ros_sanitized.supported_actions = [&" wave ", &"wave", &"", &" jump "]
+	var ros_clean := ros_sanitized.sanitized_copy()
+	_check(ros_clean.supported_actions == [&"wave", &"jump"] and ros_clean.resolve_action_library() == ros_clean.action_library, "definition sanitizer trims/dedupes declared actions and keeps embedded library precedence")
+	var scout_controller: CharacterController = playground.get_scout_character()
+	var scout_def: CharacterDefinition = scout_controller.get_character_definition() if scout_controller != null else null
+	_check(scout_def != null and not scout_def.has_supported_action(&"present_pose") and scout_def.has_supported_action(&"wave") and scout_def.has_supported_action(&"bow"), "Scout declaration opts out of present_pose while sharing universal actions")
+	var declared_map := ros_def.describe()
+	_check(declared_map.has("action_library_path") and declared_map.has("action_library_embedded") and bool(declared_map.get("action_library_embedded", false)) and (declared_map.get("supported_actions", []) as Array).has(&"present_pose"), "definition description reports action library and supported actions")
+	_check(ros_def.validate().is_ok() and scout_def != null and scout_def.validate().is_ok(), "character definitions remain structurally valid with Action SDK declarations")
+
+	# Runtime configuration, validation stages and event signals.
+	var runtime := player.get_action_runtime()
+	var events := {"requested": 0, "started": 0, "state": 0, "completed": 0, "cancelled": 0, "interrupted": 0, "failed": 0}
+	var completed_ids: Array[StringName] = []
+	runtime.action_requested.connect(func(_inst: CharacterActionInstance) -> void: events["requested"] = int(events["requested"]) + 1)
+	runtime.action_started.connect(func(_inst: CharacterActionInstance) -> void: events["started"] = int(events["started"]) + 1)
+	runtime.action_state_changed.connect(func(_inst: CharacterActionInstance) -> void: events["state"] = int(events["state"]) + 1)
+	runtime.action_completed.connect(func(inst: CharacterActionInstance) -> void:
+		events["completed"] = int(events["completed"]) + 1
+		completed_ids.append(inst.request.action_id))
+	runtime.action_cancelled.connect(func(_inst: CharacterActionInstance) -> void: events["cancelled"] = int(events["cancelled"]) + 1)
+	runtime.action_interrupted.connect(func(_inst: CharacterActionInstance) -> void: events["interrupted"] = int(events["interrupted"]) + 1)
+	runtime.action_failed.connect(func(_inst: CharacterActionInstance) -> void: events["failed"] = int(events["failed"]) + 1)
+	_check(runtime.is_configured() and runtime.get_controller() == player and runtime.get_library_id() == &"universal_actions", "Rosalie runtime configures from its character definition")
+	_check(runtime.get_available_action_ids() == expected_ids and runtime.get_available_actions().size() == 7 and runtime.has_action(&"present_pose") and not runtime.has_action(&"missing"), "runtime exposes the declared Rosalie action set")
+	var runtime_desc := runtime.describe()
+	_check(String(runtime_desc.get("character_id", "")) == "rosalie_blackwood" and bool(runtime_desc.get("library_valid", false)) and String(runtime_desc.get("library_path", "")) == CharacterDefinition.DEFAULT_ACTION_LIBRARY_PATH and (runtime_desc.get("available_actions", []) as Array).size() == 7, "runtime describe reports character, library path and available actions")
+	_check(runtime.get_action_definition(&"wave") != null and runtime.get_action_definition(&"wave").action_id == &"wave" and runtime.get_action_definition(&"missing") == null, "runtime resolves action definitions through its sanitized library copy")
+
+	var standalone := CharacterActionRuntime.new()
+	_check(not standalone.is_configured() and standalone.get_available_action_ids().is_empty() and bool((standalone.get_status_snapshot() as Dictionary).get("configured", true)) == false, "unconfigured runtime reports no configured library or actions")
+	_expect(standalone.submit(&"jump"), CharacterCommandResult.Status.UNSUPPORTED, &"runtime_not_configured", "unconfigured runtime rejects action requests gracefully")
+	standalone.free()
+
+	var unknown_result := runtime.submit(&"teleport_dance", {}, &"test")
+	_expect(unknown_result, CharacterCommandResult.Status.UNSUPPORTED, &"unknown_action", "unknown action id is unsupported")
+	var unknown_inst := unknown_result.context.get("instance") as CharacterActionInstance
+	_check(unknown_inst != null and unknown_inst.get_state_name() == "failed" and not bool(unknown_inst.outcome.get("success", true)) and String(unknown_inst.outcome.get("reason", "")) == "unknown_action", "unknown action records a failed instance and outcome")
+	_check(unknown_inst != null and unknown_inst.validation_result != null and unknown_inst.validation_result != unknown_result and unknown_inst.validation_result.reason == &"unknown_action" and not unknown_inst.validation_result.context.has("instance"), "recorded validation result stays free of instance reference cycles")
+	_check(unknown_inst != null and int(unknown_result.context.get("request_id", 0)) == unknown_inst.request.request_id and unknown_inst.request.request_id > 0 and unknown_inst.request.requested_by == &"test", "runtime assigns request id and preserves requester")
+	_check(unknown_inst != null and runtime.get_last_instance() == unknown_inst and runtime.get_instance(unknown_inst.request.request_id) == unknown_inst and not runtime.is_active() and runtime.get_active_instance() == null, "failed validation leaves runtime inactive and is retrievable")
+	_check(unknown_inst != null and _instance_has_transition(unknown_inst, "requested", &"submitted") and _instance_has_transition(unknown_inst, "failed", &"unknown_action") and not _instance_has_transition(unknown_inst, "executing"), "failed validation follows requested->failed without executing")
+	_check(unknown_inst != null and (unknown_inst.execution.get("controller_results", []) as Array).is_empty() and not bool(unknown_inst.animation.get("pose_active", true)) and bool(unknown_inst.animation.get("cleared", false)), "validation failure has empty execution and cleared presentation stages")
+	_check(unknown_result.message.contains("teleport_dance") and unknown_result.message.contains("universal_actions"), "unknown action explanation names the action and library")
+	_check(int(events["requested"]) == 1 and int(events["failed"]) == 1 and int(events["started"]) == 0 and int(events["completed"]) == 0, "requested/failed signals fire for a rejected action without started")
+
+	var disabled_cfg := default_config.duplicate(true) as CharacterMovementConfig
+	disabled_cfg.can_jump = false
+	_expect(player.ApplyMovementConfig(disabled_cfg), CharacterCommandResult.Status.ACCEPTED, &"config_applied", "disable jump capability for action capability check")
+	var no_jump := runtime.submit(&"jump", {}, &"test")
+	_expect(no_jump, CharacterCommandResult.Status.UNSUPPORTED, &"capability_disabled", "jump action fails when can_jump capability is disabled")
+	var no_jump_inst := no_jump.context.get("instance") as CharacterActionInstance
+	_check(no_jump_inst != null and no_jump_inst.get_state_name() == "failed" and String(no_jump_inst.outcome.get("reason", "")) == "capability_disabled" and not runtime.is_active() and player.is_on_floor(), "disabled capability rejects jump without moving the character")
+	_expect(player.ApplyMovementConfig(default_config.duplicate(true) as CharacterMovementConfig), CharacterCommandResult.Status.ACCEPTED, &"config_applied", "restore default movement capabilities")
+	await _wait_physics(2)
+
+	# Jump: immediate physical execution, completion outcome, then airborne precondition.
+	var jump_result := runtime.submit(&"jump", {}, &"test")
+	_expect(jump_result, CharacterCommandResult.Status.ACCEPTED, &"action_started", "jump action starts")
+	var jump_inst := jump_result.context.get("instance") as CharacterActionInstance
+	_check(jump_inst != null and jump_inst.get_state_name() == "completed" and bool(jump_inst.outcome.get("success", false)) and int(jump_inst.outcome.get("steps_completed", 0)) == 1, "jump action completes its one execution step with observed success")
+	_check(jump_inst != null and _instance_has_transition(jump_inst, "completing", &"steps_finished") and _instance_has_transition(jump_inst, "completed", &"action_completed") and int(events["completed"]) == 1 and completed_ids == [&"jump"], "jump lifecycle records completing/completed and emits completion")
+	var jump_controller_results: Array = []
+	if jump_inst != null:
+		jump_controller_results = jump_inst.execution.get("controller_results", []) as Array
+	_check(jump_controller_results.size() == 1 and String((jump_controller_results[0] as Dictionary).get("command", "")) == "jump" and String(((jump_controller_results[0] as Dictionary).get("result", {}) as Dictionary).get("reason", "")) == "jumped", "jump execution stage records the controller jump result")
+	_check(jump_inst != null and String(jump_inst.animation.get("presentation", "")) == "locomotion_jump" and bool(jump_inst.animation.get("cleared", false)) and rig.GetProceduralActionPoseBones().is_empty(), "jump presentation hands off to locomotion and leaves no action pose layer")
+	await _wait_physics(2)
+	_check(not player.is_on_floor(), "jump action launches the physical controller")
+	var airborne_jump := runtime.submit(&"jump", {}, &"test")
+	_expect(airborne_jump, CharacterCommandResult.Status.BLOCKED, &"not_grounded", "grounded precondition blocks jump while airborne")
+	var airborne_inst := airborne_jump.context.get("instance") as CharacterActionInstance
+	_check(airborne_inst != null and airborne_inst.get_state_name() == "failed" and String((airborne_inst.outcome.get("context", {}) as Dictionary).get("precondition", "")) == "grounded" and not runtime.is_active(), "airborne jump failure reports grounded precondition")
+	_check(await _wait_until(func() -> bool: return player.is_on_floor(), 180), "character lands after action jump test")
+	await _guard_frames(1)
+
+	# Dash: committed execution, busy rejection, cancel rejection, natural completion, cooldown failure.
+	await _reset_player()
+	await _guard_frames(1)
+	var dash_result := runtime.submit(&"dash", {}, &"test")
+	_expect(dash_result, CharacterCommandResult.Status.ACCEPTED, &"action_started", "dash action starts")
+	var dash_inst := dash_result.context.get("instance") as CharacterActionInstance
+	_check(dash_inst != null and runtime.is_active() and dash_inst.get_state_name() == "executing" and player.is_dashing() and int(dash_inst.execution.get("steps_completed", 0)) == 0, "dash action remains executing while the controller dash runs")
+	_check(dash_inst != null and String(dash_inst.animation.get("presentation", "")) == "locomotion_dash" and int(dash_inst.execution.get("steps_total", 0)) == 1, "dash records its controller execution and presentation stage")
+	var dash_busy := runtime.submit(&"wave", {}, &"test")
+	_expect(dash_busy, CharacterCommandResult.Status.BLOCKED, &"action_busy", "committed dash blocks a conflicting gesture")
+	var dash_busy_inst := dash_busy.context.get("instance") as CharacterActionInstance
+	_check(dash_busy_inst != null and dash_busy_inst.get_state_name() == "failed" and runtime.get_active_instance() == dash_inst and dash_inst.get_state_name() == "executing", "busy rejection leaves the committed dash active")
+	var cancel_dash := player.CancelAction()
+	_expect(cancel_dash, CharacterCommandResult.Status.BLOCKED, &"not_cancelable", "committed dash rejects cancellation")
+	_check(cancel_dash.context.get("instance") == dash_inst and runtime.get_active_instance() == dash_inst, "cancel rejection exposes the still-active committed instance")
+	_check(await _wait_until(func() -> bool: return not runtime.is_active(), 90), "dash action completes when its dash duration elapses")
+	_check(dash_inst != null and dash_inst.get_state_name() == "completed" and bool(dash_inst.outcome.get("success", false)) and String(dash_inst.outcome.get("reason", "")) == "action_completed", "dash completion is reported as observed success")
+	_check(dash_inst != null and int(dash_inst.execution.get("steps_completed", 0)) == 1 and (dash_inst.outcome.get("displacement", Vector3.ZERO) as Vector3).length() > 0.2 and bool(dash_inst.animation.get("cleared", false)), "dash outcome records displacement and clears presentation")
+	var dash_again := runtime.submit(&"dash", {}, &"test")
+	_expect(dash_again, CharacterCommandResult.Status.BLOCKED, &"dash_cooldown", "runtime dash fails with controller dash_cooldown during cooldown")
+	var dash_fail_inst := dash_again.context.get("instance") as CharacterActionInstance
+	var dash_fail_results: Array = []
+	if dash_fail_inst != null:
+		dash_fail_results = dash_fail_inst.execution.get("controller_results", []) as Array
+	_check(dash_fail_inst != null and dash_fail_inst.get_state_name() == "failed" and _instance_has_transition(dash_fail_inst, "failed", &"dash_cooldown") and dash_fail_results.size() == 1 and String(((dash_fail_results[0] as Dictionary).get("result", {}) as Dictionary).get("reason", "")) == "dash_cooldown", "controller failure propagates into action outcome and execution results")
+	_check(dash_fail_inst != null and not runtime.is_active() and not bool(dash_fail_inst.outcome.get("success", true)), "dash cooldown failure leaves runtime inactive")
+
+	# Walk Forward: bounded local MoveTo, parameter clamping, cancellation and real obstruction failure.
+	await _reset_player()
+	await _guard_frames(1)
+	var walk_start := player.global_position
+	var walk_result := runtime.submit(&"walk_forward", {"distance": 0.7, "speed": 1.4}, &"test")
+	_expect(walk_result, CharacterCommandResult.Status.ACCEPTED, &"action_started", "walk_forward starts with bounded parameters")
+	var walk_inst := walk_result.context.get("instance") as CharacterActionInstance
+	_check(walk_inst != null and runtime.is_active() and player.is_move_to_active() and walk_inst.get_state_name() == "executing" and is_equal_approx(float(walk_inst.normalized_parameters.get("distance", 0.0)), 0.7) and is_equal_approx(float(walk_inst.normalized_parameters.get("speed", 0.0)), 1.4), "walk_forward normalizes parameters and starts local MoveTo")
+	_check(walk_inst != null and String(walk_inst.animation.get("presentation", "")) == "locomotion_move_to", "walk_forward presentation uses locomotion_move_to")
+	_check(await _wait_until(func() -> bool: return not runtime.is_active(), 180), "walk_forward finishes when MoveTo arrives")
+	_check(walk_inst != null and walk_inst.get_state_name() == "completed" and bool(walk_inst.outcome.get("success", false)) and int(walk_inst.outcome.get("steps_completed", 0)) == 1 and completed_ids.has(&"walk_forward"), "walk_forward records completion after MoveTo arrival")
+	var walk_disp := Vector3.ZERO
+	if walk_inst != null:
+		walk_disp = walk_inst.outcome.get("displacement", Vector3.ZERO) as Vector3
+	var walk_end := player.global_position - walk_start
+	_check(absf(walk_disp.z - 0.7) <= 0.16 and absf(walk_disp.x) <= 0.05 and walk_end.distance_to(Vector3(0, walk_end.y, 0.7)) <= 0.2, "walk_forward observed displacement matches the requested 0.7 m forward distance")
+	var walk_controller: Array = []
+	if walk_inst != null:
+		walk_controller = walk_inst.execution.get("controller_results", []) as Array
+	_check(walk_controller.size() == 1 and String((walk_controller[0] as Dictionary).get("command", "")) == "move_to" and String(((walk_controller[0] as Dictionary).get("result", {}) as Dictionary).get("reason", "")) == "moving_to", "walk_forward execution stage records the accepted MoveTo command")
+
+	await _reset_player()
+	await _guard_frames(1)
+	var clamped_walk := runtime.submit(&"walk_forward", {"distance": 99.0, "speed": 0.01}, &"test")
+	_expect(clamped_walk, CharacterCommandResult.Status.CLAMPED, &"parameters_clamped", "walk_forward clamps out-of-range parameters")
+	var clamped_walk_inst := clamped_walk.context.get("instance") as CharacterActionInstance
+	_check(clamped_walk_inst != null and clamped_walk_inst.get_state_name() == "executing" and is_equal_approx(float(clamped_walk_inst.normalized_parameters.get("distance", 0.0)), 5.0) and is_equal_approx(float(clamped_walk_inst.normalized_parameters.get("speed", 0.0)), 0.4), "clamped action uses schema bounds 5.0 m and 0.4 m/s")
+	_check((clamped_walk.context.get("clamped", []) as Array).size() == 2 and runtime.is_active(), "clamped response lists both adjusted parameters and still executes")
+	var cancel_walk := player.CancelAction()
+	_expect(cancel_walk, CharacterCommandResult.Status.ACCEPTED, &"action_cancelled", "cancelable walk_forward can be cancelled")
+	_check(clamped_walk_inst != null and clamped_walk_inst.get_state_name() == "cancelled" and not bool(clamped_walk_inst.outcome.get("success", true)) and String(clamped_walk_inst.outcome.get("reason", "")) == "cancelled" and not runtime.is_active() and not player.is_move_to_active(), "cancel clears action-owned MoveTo and reports cancelled outcome")
+	_check(clamped_walk_inst != null and _instance_has_transition(clamped_walk_inst, "cancelled", &"cancelled") and bool(clamped_walk_inst.animation.get("cleared", false)) and rig.GetProceduralActionPoseBones().is_empty(), "cancel records transition and clears pose stage")
+	_expect(player.CancelAction(), CharacterCommandResult.Status.BLOCKED, &"no_active_action", "cancelling with no active action explains there is nothing to cancel")
+	_expect(runtime.force_interrupt_active(&"none", ""), CharacterCommandResult.Status.ACCEPTED, &"no_active_action", "force interrupt with no active action is a safe no-op")
+
+	var bad_param_res := runtime.submit(&"walk_forward", {"distance": "far"}, &"test")
+	_expect(bad_param_res, CharacterCommandResult.Status.BLOCKED, &"invalid_parameter", "invalid parameter is blocked before execution")
+	var bad_param_inst := bad_param_res.context.get("instance") as CharacterActionInstance
+	_check(bad_param_inst != null and bad_param_inst.get_state_name() == "failed" and not runtime.is_active() and (bad_param_inst.execution.get("controller_results", []) as Array).is_empty() and not player.is_move_to_active(), "invalid parameter leaves controller untouched")
+	var unknown_param_res := runtime.submit(&"nod", {"speed": 2.0}, &"test")
+	_expect(unknown_param_res, CharacterCommandResult.Status.BLOCKED, &"unknown_parameter", "parameters unsupported by nod are blocked")
+	_check(unknown_param_res.message.contains("Allowed parameters"), "unsupported parameter explanation lists allowed parameters")
+
+	await _reset_player()
+	await _wait_physics(4)
+	var blocked_yaw := rad_to_deg(atan2(2.75, 4.0))
+	player.TeleportTo(world.get_spawn_position(), blocked_yaw)
+	await _wait_physics(6)
+	var blocked_walk := runtime.submit(&"walk_forward", {"distance": 5.0, "speed": 1.4}, &"test")
+	_expect(blocked_walk, CharacterCommandResult.Status.BLOCKED, &"path_obstructed", "walk_forward propagates controller obstruction as action failure")
+	var blocked_inst := blocked_walk.context.get("instance") as CharacterActionInstance
+	var blocked_results: Array = []
+	if blocked_inst != null:
+		blocked_results = blocked_inst.execution.get("controller_results", []) as Array
+	_check(blocked_inst != null and blocked_inst.get_state_name() == "failed" and not bool(blocked_inst.outcome.get("success", true)) and String(blocked_inst.outcome.get("reason", "")) == "path_obstructed" and _instance_has_transition(blocked_inst, "failed", &"path_obstructed"), "obstruction failure is explicit in lifecycle and outcome")
+	_check(blocked_results.size() == 1 and String(((blocked_results[0] as Dictionary).get("result", {}) as Dictionary).get("reason", "")) == "path_obstructed" and not runtime.is_active() and not player.is_move_to_active(), "obstruction failure records blocked controller result and leaves no active motion")
+
+	# Wave: procedural pose stage, semantic bone mapping, guardrail authority and cancellation.
+	await _reset_player()
+	_check(await _wait_until(func() -> bool: return rig.GetProceduralJumpPoseBones().is_empty(), 45), "teleport landing overlay clears before clean wave pose isolation check")
+	await _guard_frames(1)
+	var wave_result := runtime.submit(&"wave", {}, &"test")
+	_expect(wave_result, CharacterCommandResult.Status.ACCEPTED, &"action_started", "wave action starts")
+	var wave_inst := wave_result.context.get("instance") as CharacterActionInstance
+	_check(wave_inst != null and runtime.is_active() and wave_inst.get_state_name() == "executing" and String(wave_inst.animation.get("presentation", "")) == "procedural_pose" and int(wave_inst.execution.get("steps_total", 0)) == 1, "wave runs its procedural pose timeline")
+	_check(await _wait_until(func() -> bool: return wave_inst != null and float(wave_inst.animation.get("pose_weight", 0.0)) > 0.35, 60), "wave pose weight ramps in during blend-in")
+	await _guard_frames(1)
+	var wave_bones := rig.GetProceduralActionPoseBones()
+	var map_head := ros_def.get_bone_name(&"head")
+	var map_upper_right := ros_def.get_bone_name(&"upper_arm_right")
+	var map_lower_right := ros_def.get_bone_name(&"lower_arm_right")
+	_check(wave_bones.size() == 3 and wave_bones.has(String(map_head)) and wave_bones.has(String(map_upper_right)) and wave_bones.has(String(map_lower_right)), "wave maps semantic roles to Rosalie bones (%s)" % ", ".join(wave_bones))
+	var wave_applied: Array = []
+	if wave_inst != null:
+		wave_applied = wave_inst.animation.get("applied_roles", []) as Array
+	_check(wave_applied.has("head") and wave_applied.has("upper_arm_right") and wave_applied.has("lower_arm_right") and int(wave_inst.animation.get("mapped_role_count", 0)) == 3, "wave animation stage reports applied semantic roles and mapped bones")
+	var rosalie_guard := rig.get_guards()[0] as PoseGuardModifier
+	var wave_head_state := rig.GetJointState(map_head)
+	_check(not rosalie_guard.get_action_rotations().is_empty() and rosalie_guard.get_procedural_rotations().is_empty(), "action pose occupies its own guard layer, separate from jump procedural rotations")
+	_check(bool(wave_head_state.get("within_limit", false)) and float(wave_head_state.get("delta_degrees", 0.0)) > 2.0 and bool(wave_head_state.get("from_evaluated_pass", false)), "guardrail-evaluated head delta is non-zero and within anatomical limits")
+	_check(bool(rig.GetJointState(map_lower_right).get("within_limit", false)) and bool(rig.GetJointState(map_upper_right).get("within_limit", false)), "wave arm pose remains within elbow hinge and shoulder limits")
+	var cancel_wave := player.CancelAction()
+	_expect(cancel_wave, CharacterCommandResult.Status.ACCEPTED, &"action_cancelled", "wave can be cancelled mid-pose")
+	_check(wave_inst != null and wave_inst.get_state_name() == "cancelled" and _instance_has_transition(wave_inst, "cancelled", &"cancelled") and bool(wave_inst.animation.get("cleared", false)) and (wave_inst.animation.get("applied_roles", []) as Array).is_empty() and rig.GetProceduralActionPoseBones().is_empty(), "wave cancellation clears action pose presentation")
+	await _guard_frames(1)
+	_check(rosalie_guard.get_action_rotations().is_empty(), "guard layer is cleared after action cancellation")
+
+	# Nod: natural pose completion.
+	var nod_result := runtime.submit(&"nod", {}, &"test")
+	_expect(nod_result, CharacterCommandResult.Status.ACCEPTED, &"action_started", "nod action starts")
+	var nod_inst := nod_result.context.get("instance") as CharacterActionInstance
+	_check(await _wait_until(func() -> bool: return not runtime.is_active(), 100), "nod finishes naturally after its duration")
+	_check(nod_inst != null and nod_inst.get_state_name() == "completed" and bool(nod_inst.outcome.get("success", false)) and String(nod_inst.outcome.get("reason", "")) == "action_completed" and int(nod_inst.animation.get("pose_steps_completed", 0)) == 1 and bool(nod_inst.animation.get("cleared", false)), "nod records completed pose steps and cleared presentation")
+	_check(nod_inst != null and _instance_has_transition(nod_inst, "completing", &"steps_finished") and _instance_has_transition(nod_inst, "completed", &"action_completed") and float(nod_inst.outcome.get("elapsed_seconds", 0.0)) >= 0.5 and rig.GetProceduralActionPoseBones().is_empty(), "nod outcome reports elapsed time and no leftover action pose")
+
+	# Priority and interruption policy: higher priority interrupts; lower priority is rejected.
+	var first_wave := runtime.submit(&"wave", {}, &"test")
+	_expect(first_wave, CharacterCommandResult.Status.ACCEPTED, &"action_started", "lower-priority wave starts")
+	var first_wave_inst := first_wave.context.get("instance") as CharacterActionInstance
+	await _wait_physics(4)
+	var present_result := runtime.submit(&"present_pose", {}, &"test")
+	_expect(present_result, CharacterCommandResult.Status.ACCEPTED, &"action_started", "higher-priority present_pose interrupts wave")
+	var present_inst := present_result.context.get("instance") as CharacterActionInstance
+	_check(first_wave_inst != null and first_wave_inst.get_state_name() == "interrupted" and _instance_has_transition(first_wave_inst, "interrupted", &"interrupted_by_action") and not bool(first_wave_inst.outcome.get("success", true)) and String((first_wave_inst.outcome.get("context", {}) as Dictionary).get("next_action_id", "")) == "present_pose", "interrupted wave records interrupted_by_action and next action context")
+	_check(present_inst != null and runtime.get_active_instance() == present_inst and present_inst.get_state_name() == "executing" and String(present_inst.animation.get("presentation", "")) == "procedural_pose", "new action takes ownership of runtime and pose layer")
+	var busy_bow := runtime.submit(&"bow", {}, &"test")
+	_expect(busy_bow, CharacterCommandResult.Status.BLOCKED, &"action_busy", "lower-priority bow is blocked by active present_pose")
+	_check(busy_bow.message.contains("priority") and runtime.get_active_instance() == present_inst and present_inst.get_state_name() == "executing", "busy explanation mentions priority conflict and preserves active action")
+	_expect(player.CancelAction(), CharacterCommandResult.Status.ACCEPTED, &"action_cancelled", "present_pose can be cancelled")
+	_check(present_inst.get_state_name() == "cancelled" and not runtime.is_active() and rig.GetProceduralActionPoseBones().is_empty(), "cancelling interrupted gesture leaves runtime and pose layer empty")
+
+	# Grounded + idle preconditions and accepted bow pose on the real rig.
+	await _reset_player()
+	await _guard_frames(1)
+	_expect(player.MoveWithGait(Vector3(0, 0, 1), &"walk", 1.0), CharacterCommandResult.Status.ACCEPTED, &"move", "start walking to test idle precondition")
+	_check(await _wait_until(func() -> bool: return player.get_horizontal_speed() > 0.35, 100), "walking builds horizontal speed")
+	var busy_bow_moving := runtime.submit(&"bow", {}, &"test")
+	_expect(busy_bow_moving, CharacterCommandResult.Status.BLOCKED, &"not_idle", "bow is blocked while moving")
+	var bow_moving_inst := busy_bow_moving.context.get("instance") as CharacterActionInstance
+	_check(bow_moving_inst != null and bow_moving_inst.get_state_name() == "failed" and String((bow_moving_inst.outcome.get("context", {}) as Dictionary).get("precondition", "")) == "idle" and not runtime.is_active(), "moving bow failure reports idle precondition")
+	player.Stop()
+	_check(await _wait_until(func() -> bool: return player.is_on_floor() and player.get_horizontal_speed() <= 0.05 and player.get_state_name() == CharacterController.STATE_IDLE, 140), "character settles grounded and idle for bow")
+	var bow_result := runtime.submit(&"bow", {}, &"test")
+	_expect(bow_result, CharacterCommandResult.Status.ACCEPTED, &"action_started", "bow starts from grounded idle stance")
+	var bow_inst := bow_result.context.get("instance") as CharacterActionInstance
+	_check(await _wait_until(func() -> bool: return bow_inst != null and float(bow_inst.animation.get("pose_weight", 0.0)) > 0.3, 70), "bow pose ramps in")
+	await _guard_frames(1)
+	var bow_bones := rig.GetProceduralActionPoseBones()
+	var map_ribcage := ros_def.get_bone_name(&"ribcage")
+	var map_waist := ros_def.get_bone_name(&"waist")
+	_check(bow_bones.has(String(map_ribcage)) and bow_bones.has(String(map_waist)) and bow_bones.has(String(map_head)), "bow maps ribcage/waist/head semantic roles to Rosalie bones")
+	var rib_state := rig.GetJointState(map_ribcage)
+	_check(bool(rib_state.get("within_limit", false)) and float(rib_state.get("delta_degrees", 0.0)) > 3.0 and bool(rig.GetJointState(map_waist).get("within_limit", false)), "bow spine pose is applied within guardrail limits")
+	_expect(player.CancelAction(), CharacterCommandResult.Status.ACCEPTED, &"action_cancelled", "bow pose can be cancelled")
+	_check(not runtime.is_active() and rig.GetProceduralActionPoseBones().is_empty(), "bow cancellation clears pose layer")
+
+	# Jump procedural presentation and action pose layers compose independently.
+	await _reset_player()
+	await _guard_frames(1)
+	_expect(runtime.submit(&"jump", {}, &"test"), CharacterCommandResult.Status.ACCEPTED, &"action_started", "jump launches for layer-composition check")
+	var layered_nod := runtime.submit(&"nod", {}, &"test")
+	_expect(layered_nod, CharacterCommandResult.Status.ACCEPTED, &"action_started", "nod starts while the jump presentation is active")
+	var layered_inst := layered_nod.context.get("instance") as CharacterActionInstance
+	_check(await _wait_until(func() -> bool: return layered_inst != null and float(layered_inst.animation.get("pose_weight", 0.0)) > 0.25, 35), "nod pose activates during airborne jump")
+	await _guard_frames(1)
+	_check(not player.is_on_floor() and not rosalie_guard.get_procedural_rotations().is_empty() and not rosalie_guard.get_action_rotations().is_empty(), "jump procedural rotations and action rotations coexist on the guard")
+	_check(rosalie_guard.get_procedural_rotations() != rosalie_guard.get_action_rotations(), "action rotations are stored in an independent guard layer")
+	_expect(player.CancelAction(), CharacterCommandResult.Status.ACCEPTED, &"action_cancelled", "cancel airborne nod while jump presentation continues")
+	_check(rosalie_guard.get_action_rotations().is_empty() and not rosalie_guard.get_procedural_rotations().is_empty(), "cancelling gesture preserves independent jump procedural layer")
+	await _reset_player()
+
+	# Administrative interruptions: Teleport and safe reset bypass cancel/interrupt policy.
+	await _guard_frames(1)
+	_expect(runtime.submit(&"wave", {}, &"test"), CharacterCommandResult.Status.ACCEPTED, &"action_started", "wave starts before teleport")
+	var wave_port_inst := runtime.get_active_instance()
+	await _wait_physics(5)
+	_expect(player.TeleportTo(world.get_spawn_position(), 0.0), CharacterCommandResult.Status.ACCEPTED, &"teleported", "TeleportTo succeeds during active wave")
+	_check(wave_port_inst != null and wave_port_inst.get_state_name() == "interrupted" and String(wave_port_inst.outcome.get("reason", "")) == "teleported" and _instance_has_transition(wave_port_inst, "interrupted", &"teleported") and not bool(wave_port_inst.outcome.get("success", true)), "TeleportTo force-interrupts wave with teleported reason")
+	_check(wave_port_inst != null and (wave_port_inst.outcome.get("context", {}) as Dictionary).has("target") and not runtime.is_active() and rig.GetProceduralActionPoseBones().is_empty(), "teleport interruption carries context and clears action pose")
+	await _wait_physics(4)
+	await _guard_frames(1)
+	_expect(runtime.submit(&"dash", {}, &"test"), CharacterCommandResult.Status.ACCEPTED, &"action_started", "committed dash starts before safe reset")
+	var dash_reset_inst := runtime.get_active_instance()
+	_expect(playground.safe_reset(), CharacterCommandResult.Status.ACCEPTED, &"safe_reset", "safe_reset succeeds during committed dash")
+	_check(dash_reset_inst != null and dash_reset_inst.get_state_name() == "interrupted" and String(dash_reset_inst.outcome.get("reason", "")) == "teleported" and not runtime.is_active() and not player.is_dashing() and player.global_position.distance_to(world.get_spawn_position()) < 0.05, "safe reset force-interrupts non-cancelable dash and clears motion")
+	await _wait_physics(8)
+	await _guard_frames(1)
+
+	# Actions tab in the playground UI.
+	ui.call("_set_ui_visible", true)
+	if ui.is_panel_collapsed():
+		ui.call("_set_panel_collapsed", false)
+	await _wait_process(2)
+	_press_ui("Tab_actions", "actions tab")
+	await _wait_process(2)
+	await _guard_frames(1)
+	var actions_tab := _ui_find("TabContent_actions") as Control
+	var actions_status := _ui_find("ActionStatus") as Label
+	_check(actions_tab != null and actions_tab.visible and ui.get_active_tab() == &"actions", "Actions tab exists and activates")
+	_check(actions_status != null and actions_status.text.contains("Action library: universal_actions") and actions_status.text.contains("7 available") and actions_status.text.contains("Active: none") and actions_status.text.contains("Last: dash -> interrupted (teleported)"), "Actions status reports library, available count and last outcome (%s)" % (actions_status.text if actions_status != null else "missing"))
+	for action_id in expected_ids:
+		var action_button := _ui_find("ButtonAction_%s" % String(action_id)) as Button
+		var expected_action := library.get_action(action_id)
+		_check(action_button != null and action_button.text == expected_action.display_name and action_button.custom_minimum_size.y >= 48.0 and action_button.tooltip_text == expected_action.description, "Actions tab exposes 48dp button for '%s' with data label and tooltip" % String(action_id))
+	_check(_ui_find("ButtonCancelAction") is Button and (_ui_find("ButtonCancelAction") as Button).text == "Cancel Active Action" and (_ui_find("ButtonCancelAction") as Button).custom_minimum_size.y >= 48.0, "Actions tab exposes Cancel Active Action button")
+	_check(_ui_find("Section_actions_library") is Button and (_ui_find("Section_actions_library") as Button).text.contains("Character actions") and _ui_find("Section_actions_guide") is Button and (_ui_find("Section_actions_guide") as Button).text.contains("About actions"), "Actions tab groups action buttons and explanation in collapsible sections")
+
+	_press_ui("ButtonAction_nod", "Actions tab nod")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"action_started", "Actions tab button requests the action through the runtime")
+	_check(ui.get_banner_text().contains("accepted:action_started") and runtime.is_active(), "action button reports started result and activates the runtime")
+	actions_status = _ui_find("ActionStatus") as Label
+	_check(actions_status != null and actions_status.text.contains("Active: Nod (executing)") and actions_status.text.contains("step 1/1") and actions_status.text.contains("cancelable"), "Actions status shows the active nod step and cancel policy")
+	_press_ui("ButtonCancelAction", "Actions tab cancel")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"action_cancelled", "Cancel Active Action button cancels through controller API")
+	actions_status = _ui_find("ActionStatus") as Label
+	_check(not runtime.is_active() and actions_status != null and actions_status.text.contains("Active: none") and actions_status.text.contains("Last: nod -> cancelled (cancelled)"), "Actions status updates after cancellation")
+	_press_ui("ButtonAction_nod", "Actions tab natural nod")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"action_started", "nod starts from Actions tab")
+	_check(await _wait_until(func() -> bool: return not runtime.is_active(), 100), "nod completes naturally from Actions tab")
+	_press_ui("Tab_actions", "refresh Actions tab after natural completion")
+	actions_status = _ui_find("ActionStatus") as Label
+	_check(actions_status != null and actions_status.text.contains("Active: none") and actions_status.text.contains("Last: nod -> completed (action_completed)"), "Actions tab refreshes naturally completed outcome")
+	_press_ui("ButtonAction_wave", "Actions tab wave")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"action_started", "wave starts from Actions tab")
+	_press_ui("ButtonCancelAction", "Actions tab cancel wave")
+	_expect(ui.get_last_banner_result(), CharacterCommandResult.Status.ACCEPTED, &"action_cancelled", "wave cancels from Actions tab")
+	actions_status = _ui_find("ActionStatus") as Label
+	_check(actions_status != null and actions_status.text.contains("Last: wave -> cancelled (cancelled)"), "Actions tab reports cancelled wave outcome")
+
+	# Scout shares the SDK but has different semantics, bones and declared capabilities.
+	var switcher := playground.get_character_switcher()
+	var scout := playground.get_scout_character()
+	if _check(switcher != null and scout != null and scout_def != null, "built-in switcher and Scout are available for Action SDK checks"):
+		await _reset_player()
+		await _guard_frames(1)
+		_expect(runtime.submit(&"wave", {}, &"test"), CharacterCommandResult.Status.ACCEPTED, &"action_started", "Rosalie wave starts before switching to Scout")
+		var rosalie_switch_wave := runtime.get_active_instance()
+		await _wait_physics(4)
+		_expect(switcher.activate(scout, true), CharacterCommandResult.Status.ACCEPTED, &"character_activated", "switching to Scout deactivates Rosalie")
+		_check(rosalie_switch_wave != null and rosalie_switch_wave.get_state_name() == "interrupted" and String(rosalie_switch_wave.outcome.get("reason", "")) == "character_deactivated" and _instance_has_transition(rosalie_switch_wave, "interrupted", &"character_deactivated") and not runtime.is_active(), "deactivating Rosalie interrupts its active action with character_deactivated")
+		await _wait_physics(8)
+		await _wait_process(4)
+		_check(playground.get_player() == scout and rig.GetProceduralActionPoseBones().is_empty(), "inactive Rosalie carries no leftover action pose")
+		var scout_runtime := scout.get_action_runtime()
+		var scout_expected: Array[StringName] = [&"jump", &"dash", &"walk_forward", &"wave", &"nod", &"bow"]
+		_check(scout_runtime.is_configured() and scout_runtime.get_available_action_ids() == scout_expected and not scout_runtime.has_action(&"present_pose") and scout_runtime.get_library_id() == &"universal_actions", "Scout runtime shares the library but exposes only its six declared actions")
+		_check(ui.get_active_tab() == &"actions", "Actions tab selection survives switching to Scout")
+		var scout_status := _ui_find("ActionStatus") as Label
+		_check(scout_status != null and scout_status.text.contains("6 available") and not scout_status.text.contains("present_pose"), "Actions status rebuilt for Scout reports 6 available actions")
+		_check(_ui_find("ButtonAction_wave") is Button and _ui_find("ButtonAction_bow") is Button and _ui_find("ButtonAction_present_pose") == null, "Actions tab rebuilds without Rosalie-only present_pose for Scout")
+		var scout_present := scout_runtime.submit(&"present_pose", {}, &"test")
+		_expect(scout_present, CharacterCommandResult.Status.UNSUPPORTED, &"action_not_supported", "Scout rejects undeclared present_pose action")
+		var scout_present_inst := scout_present.context.get("instance") as CharacterActionInstance
+		_check(scout_present_inst != null and scout_present_inst.get_state_name() == "failed" and _instance_has_transition(scout_present_inst, "failed", &"action_not_supported") and scout_present.message.contains("scout_mannequin") and not scout_runtime.is_active(), "unsupported action explains character declaration and leaves Scout unchanged")
+		var scout_rig := scout.get_model_pivot()
+		_check(scout_rig != null and scout_rig.GetProceduralActionPoseBones().is_empty(), "rejected Scout action does not touch its rig")
+
+		_expect(playground.safe_reset(), CharacterCommandResult.Status.ACCEPTED, &"safe_reset", "Scout safe reset before pose test")
+		await _wait_physics(8)
+		await _guard_frames_for(scout_rig, 1)
+		var scout_wave := scout_runtime.submit(&"wave", {}, &"test")
+		_expect(scout_wave, CharacterCommandResult.Status.ACCEPTED, &"action_started", "Scout performs wave through the shared Action SDK")
+		var scout_wave_inst := scout_wave.context.get("instance") as CharacterActionInstance
+		_check(await _wait_until(func() -> bool: return scout_wave_inst != null and float(scout_wave_inst.animation.get("pose_weight", 0.0)) > 0.35, 60), "Scout wave pose ramps in")
+		await _guard_frames_for(scout_rig, 1)
+		var scout_wave_bones := scout_rig.GetProceduralActionPoseBones()
+		_check(scout_wave_bones.size() == 3 and scout_wave_bones.has(String(scout_def.get_bone_name(&"head"))) and scout_wave_bones.has(String(scout_def.get_bone_name(&"upper_arm_right"))) and scout_wave_bones.has(String(scout_def.get_bone_name(&"lower_arm_right"))), "Scout wave maps semantic roles to Scout-specific bone names (%s)" % ", ".join(scout_wave_bones))
+		_check(bool(scout_rig.GetJointState(scout_def.get_bone_name(&"head")).get("within_limit", false)) and bool(scout_rig.GetJointState(scout_def.get_bone_name(&"upper_arm_right")).get("within_limit", false)) and bool(scout_rig.GetJointState(scout_def.get_bone_name(&"lower_arm_right")).get("within_limit", false)), "Scout wave pose respects Scout joint profiles")
+		_expect(scout.CancelAction(), CharacterCommandResult.Status.ACCEPTED, &"action_cancelled", "Scout wave cancels")
+		_check(not scout_runtime.is_active() and scout_rig.GetProceduralActionPoseBones().is_empty(), "Scout wave cancellation clears Scout action pose")
+
+		_expect(playground.safe_reset(), CharacterCommandResult.Status.ACCEPTED, &"safe_reset", "Scout safe reset before bow")
+		await _wait_physics(8)
+		await _guard_frames_for(scout_rig, 1)
+		var scout_bow := scout_runtime.submit(&"bow", {}, &"test")
+		_expect(scout_bow, CharacterCommandResult.Status.ACCEPTED, &"action_started", "Scout performs bow through the shared Action SDK")
+		var scout_bow_inst := scout_bow.context.get("instance") as CharacterActionInstance
+		_check(await _wait_until(func() -> bool: return scout_bow_inst != null and float(scout_bow_inst.animation.get("pose_weight", 0.0)) > 0.3, 70), "Scout bow pose ramps in")
+		await _guard_frames_for(scout_rig, 1)
+		var scout_bow_bones := scout_rig.GetProceduralActionPoseBones()
+		_check(scout_bow_bones.has(String(scout_def.get_bone_name(&"ribcage"))) and scout_bow_bones.has(String(scout_def.get_bone_name(&"waist"))) and scout_bow_bones.has(String(scout_def.get_bone_name(&"head"))), "Scout bow maps spine roles to its own skeleton")
+		_check(bool(scout_rig.GetJointState(scout_def.get_bone_name(&"ribcage")).get("within_limit", false)) and bool(scout_rig.GetJointState(scout_def.get_bone_name(&"waist")).get("within_limit", false)), "Scout bow stays within anatomical guardrails")
+		_expect(scout.CancelAction(), CharacterCommandResult.Status.ACCEPTED, &"action_cancelled", "Scout bow cancels")
+
+		_expect(playground.safe_reset(), CharacterCommandResult.Status.ACCEPTED, &"safe_reset", "Scout safe reset before switch back")
+		await _wait_physics(8)
+		_expect(scout_runtime.submit(&"nod", {}, &"test"), CharacterCommandResult.Status.ACCEPTED, &"action_started", "Scout nod starts before switching back")
+		var scout_nod_inst := scout_runtime.get_active_instance()
+		await _wait_physics(4)
+		_expect(switcher.activate(player, true), CharacterCommandResult.Status.ACCEPTED, &"character_activated", "switching back to Rosalie deactivates Scout")
+		_check(scout_nod_inst != null and scout_nod_inst.get_state_name() == "interrupted" and String(scout_nod_inst.outcome.get("reason", "")) == "character_deactivated" and not scout_runtime.is_active() and scout_rig.GetProceduralActionPoseBones().is_empty(), "deactivating Scout interrupts its active action and clears Scout pose")
+		await _wait_physics(8)
+		await _wait_process(4)
+		_check(playground.get_player() == player and ui.get_active_tab() == &"actions", "Rosalie is reactivated with Actions tab preserved")
+		var restored_status := _ui_find("ActionStatus") as Label
+		_check(restored_status != null and restored_status.text.contains("7 available") and _ui_find("ButtonAction_present_pose") is Button, "Actions tab restores Rosalie's seven available actions")
+	else:
+		_section_done()
+		return
+
+	# Custom in-memory library/definition: inherit-all, declared subset, missing library,
+	# multi-step timeline (wait -> pose -> controller stop), every parameter type, unknown
+	# capability and extreme-pose guardrail clamping on a temporary Scout-based character.
+	var custom_lib := CharacterActionLibrary.new()
+	custom_lib.library_id = &"test_custom_actions"
+	custom_lib.display_name = "Custom Test Actions"
+	var combo_def := CharacterActionDefinition.new()
+	combo_def.action_id = &"combo_test"
+	combo_def.display_name = "Combo Test"
+	combo_def.priority = 11
+	combo_def.steps = [
+		{"kind": "wait", "duration": 0.06},
+		{"kind": "pose", "roles": {&"head": Vector3(10, 0, 0)}, "duration": 0.18, "blend_in": 0.04, "blend_out": 0.06},
+		{"kind": "controller", "command": "stop", "await": "immediate"},
+	]
+	var extreme_def := CharacterActionDefinition.new()
+	extreme_def.action_id = &"extreme_pose"
+	extreme_def.display_name = "Extreme Pose"
+	extreme_def.priority = 11
+	extreme_def.steps = [
+		{"kind": "pose", "roles": {&"upper_arm_left": Vector3(0, 0, 175), &"lower_arm_left": Vector3(-170, 0, 0), &"head": Vector3(90, 0, 0)}, "duration": 0.4, "blend_in": 0.02, "blend_out": 0.04},
+	]
+	var param_def := CharacterActionDefinition.new()
+	param_def.action_id = &"param_probe"
+	param_def.display_name = "Param Probe"
+	param_def.priority = 5
+	param_def.parameters = {
+		"ratio": {"type": "float", "default": 0.5, "min": 0.0, "max": 1.0},
+		"count": {"type": "int", "default": 2, "min": 1, "max": 3},
+		"enabled": {"type": "bool", "default": true},
+		"offset": {"type": "vector3", "default": Vector3(1, 0, 0), "max_length": 2.0},
+		"label": {"type": "string", "default": "ok", "max_length": 4},
+	}
+	param_def.steps = [{"kind": "wait", "duration": 0.06}]
+	var unknown_cap_def := CharacterActionDefinition.new()
+	unknown_cap_def.action_id = &"unknown_capability"
+	unknown_cap_def.display_name = "Unknown Capability"
+	unknown_cap_def.requires_capability = &"can_fly"
+	unknown_cap_def.steps = [{"kind": "wait", "duration": 0.05}]
+	custom_lib.actions = [combo_def, extreme_def, param_def, unknown_cap_def]
+	_expect(custom_lib.validate(), CharacterCommandResult.Status.ACCEPTED, &"action_library_valid", "custom in-memory action library validates")
+	var custom_expected: Array[StringName] = [&"combo_test", &"extreme_pose", &"param_probe", &"unknown_capability"]
+	var custom_def := scout_def.sanitized_copy()
+	custom_def.character_id = &"custom_action_tester"
+	custom_def.action_library = custom_lib
+	custom_def.action_library_path = "res://data/actions/custom_test_actions.tres"
+	custom_def.supported_actions = []
+	var player_scene := load("res://scenes/player_character.tscn") as PackedScene
+	var temp_controller: CharacterController = null
+	if player_scene != null:
+		temp_controller = player_scene.instantiate() as CharacterController
+	if _check(temp_controller != null, "temporary character scene instantiates for custom Action SDK tests"):
+		temp_controller.character_definition = custom_def
+		playground.add_child(temp_controller)
+		var temp_driver := temp_controller.get_node_or_null("InputDriver") as CharacterInputDriver
+		if temp_driver != null:
+			temp_driver.set_enabled(false)
+		var temp_touch := temp_controller.get_node_or_null("TouchLayer/TouchControls") as CharacterTouchControls
+		if temp_touch != null:
+			temp_touch.set_enabled(false)
+			temp_touch.visible = false
+		temp_controller.TeleportTo(world.get_spawn_position() + Vector3(0.0, 0.02, -2.2), 0.0)
+		await _wait_physics(6)
+		var temp_runtime := temp_controller.get_action_runtime()
+		var temp_rig := temp_controller.get_model_pivot()
+		var temp_def := temp_controller.get_character_definition()
+		_check(temp_runtime.is_configured() and temp_runtime.get_library_id() == &"test_custom_actions" and temp_runtime.get_available_action_ids() == custom_expected, "custom definition with empty supported_actions inherits every library action")
+		var cap_unknown := temp_runtime.submit(&"unknown_capability", {}, &"test")
+		_expect(cap_unknown, CharacterCommandResult.Status.UNSUPPORTED, &"capability_unknown", "unknown capability requirement is reported as unsupported")
+		var cap_unknown_inst := cap_unknown.context.get("instance") as CharacterActionInstance
+		_check(cap_unknown_inst != null and cap_unknown_inst.get_state_name() == "failed" and String((cap_unknown_inst.outcome.get("context", {}) as Dictionary).get("capability", "")) == "can_fly" and not temp_runtime.is_active(), "unknown capability failure is explicit and non-executing")
+		var param_result := temp_runtime.submit(&"param_probe", {"ratio": 2.0, "count": 9.0, "offset": Vector3(5, 0, 0), "label": "  abcdef "}, &"test")
+		_expect(param_result, CharacterCommandResult.Status.CLAMPED, &"parameters_clamped", "runtime accepts and clamps all custom parameter types")
+		var param_inst := param_result.context.get("instance") as CharacterActionInstance
+		var param_norm: Dictionary = {}
+		if param_inst != null:
+			param_norm = param_inst.normalized_parameters
+		_check(param_inst != null and is_equal_approx(float(param_norm.get(&"ratio", -1.0)), 1.0) and int(param_norm.get(&"count", 0)) == 3 and bool(param_norm.get(&"enabled", false)) and String(param_norm.get(&"label", "")) == "abcd", "runtime normalized custom float/int/bool/string parameters")
+		_check_vec(param_norm.get(&"offset", Vector3.ZERO) as Vector3, Vector3(2, 0, 0), 0.001, "runtime normalized custom vector3 parameter by max_length")
+		_check(await _wait_until(func() -> bool: return not temp_runtime.is_active(), 60), "custom wait-step action completes")
+		_check(param_inst != null and param_inst.get_state_name() == "completed" and bool(param_inst.outcome.get("success", false)) and param_inst.normalized_parameters.get(&"label") == "abcd", "custom parameter values flow into execution and completion outcome")
+
+		var extreme_result := temp_runtime.submit(&"extreme_pose", {}, &"test")
+		_expect(extreme_result, CharacterCommandResult.Status.ACCEPTED, &"action_started", "custom extreme-pose action starts")
+		var extreme_inst := extreme_result.context.get("instance") as CharacterActionInstance
+		_check(await _wait_until(func() -> bool: return extreme_inst != null and float(extreme_inst.animation.get("pose_weight", 0.0)) > 0.3, 40), "extreme pose ramps in")
+		await _guard_frames_for(temp_rig, 1)
+		var temp_guard := temp_rig.get_guards()[0] as PoseGuardModifier
+		var extreme_head := temp_rig.GetJointState(temp_def.get_bone_name(&"head"))
+		var extreme_arm := temp_rig.GetJointState(temp_def.get_bone_name(&"upper_arm_left"))
+		var extreme_elbow := temp_rig.GetJointState(temp_def.get_bone_name(&"lower_arm_left"))
+		_check(not temp_guard.get_action_rotations().is_empty() and bool(extreme_head.get("within_limit", false)) and bool(extreme_arm.get("within_limit", false)) and bool(extreme_elbow.get("within_limit", false)), "extreme action pose bypasses no anatomical limits")
+		_check(temp_guard.get_clamp_count() > 0 and float(extreme_head.get("swing_limit_degrees", 0.0)) < 90.0, "guardrails actively clamp extreme action rotations beyond profile limits")
+		_expect(temp_controller.CancelAction(), CharacterCommandResult.Status.ACCEPTED, &"action_cancelled", "extreme pose can be cancelled")
+		_check(not temp_runtime.is_active() and temp_rig.GetProceduralActionPoseBones().is_empty(), "cancelling extreme pose clears action layer")
+
+		var combo_result := temp_runtime.submit(&"combo_test", {}, &"test")
+		_expect(combo_result, CharacterCommandResult.Status.ACCEPTED, &"action_started", "custom multi-step action starts")
+		var combo_inst := combo_result.context.get("instance") as CharacterActionInstance
+		var combo_saw_pose := false
+		var combo_saw_guard_pose := false
+		for i in 100:
+			if not temp_runtime.is_active():
+				break
+			if combo_inst != null and float(combo_inst.animation.get("pose_weight", 0.0)) > 0.3:
+				combo_saw_pose = true
+				if not temp_rig.GetProceduralActionPoseBones().is_empty():
+					combo_saw_guard_pose = true
+			await physics_frame
+		_check(not temp_runtime.is_active() and combo_saw_pose and combo_saw_guard_pose, "custom combo runs wait -> pose presentation with mapped guard pose before completion")
+		var combo_controller: Array = []
+		if combo_inst != null:
+			combo_controller = combo_inst.execution.get("controller_results", []) as Array
+		_check(combo_inst != null and combo_inst.get_state_name() == "completed" and bool(combo_inst.outcome.get("success", false)) and int(combo_inst.outcome.get("steps_completed", 0)) == 3 and int(combo_inst.execution.get("steps_total", 0)) == 3, "custom combo completes all three timeline steps")
+		_check(combo_controller.size() == 1 and String((combo_controller[0] as Dictionary).get("command", "")) == "stop" and String(((combo_controller[0] as Dictionary).get("result", {}) as Dictionary).get("reason", "")) == "stopped", "custom combo records its stop controller step")
+		_check(combo_inst != null and int(combo_inst.animation.get("pose_steps_completed", 0)) == 1 and bool(combo_inst.animation.get("cleared", false)) and float(combo_inst.outcome.get("elapsed_seconds", 0.0)) >= 0.2 and temp_rig.GetProceduralActionPoseBones().is_empty(), "custom combo outcome records elapsed time and cleared pose")
+
+		temp_def.supported_actions = [&"combo_test"]
+		temp_runtime.configure(temp_controller)
+		_check(temp_runtime.get_available_action_ids() == [&"combo_test"] and not temp_runtime.has_action(&"extreme_pose"), "explicit supported_actions subset limits available actions")
+		_expect(temp_runtime.submit(&"extreme_pose", {}, &"test"), CharacterCommandResult.Status.UNSUPPORTED, &"action_not_supported", "undeclared action is unsupported after explicit subset declaration")
+		temp_def.action_library = null
+		temp_def.action_library_path = "res://data/actions/missing_actions.tres"
+		temp_runtime.configure(temp_controller)
+		var missing_snapshot := temp_runtime.get_status_snapshot()
+		_check(not bool(missing_snapshot.get("library_valid", true)) and not String(missing_snapshot.get("library_error", "")).is_empty() and temp_runtime.get_available_action_ids().is_empty(), "missing library marks runtime invalid with an explanation")
+		var missing_result := temp_runtime.submit(&"combo_test", {}, &"test")
+		_expect(missing_result, CharacterCommandResult.Status.UNSUPPORTED, &"action_library_unavailable", "missing action library rejects requests as unsupported")
+		_check(missing_result.message.contains("custom_action_tester") and String(missing_result.context.get("path", "")) == "res://data/actions/missing_actions.tres" and String((temp_runtime.describe() as Dictionary).get("library_path", "")) == "res://data/actions/missing_actions.tres", "missing library explanation names character and path")
+		playground.remove_child(temp_controller)
+		temp_controller.free()
+
+	# History is bounded and old instances are evicted deterministically.
+	await _reset_player()
+	await _wait_physics(4)
+	var batch := CharacterActionRuntime.MAX_HISTORY + 6
+	for i in batch:
+		_expect(runtime.submit(StringName("not_an_action_%d" % i), {}, &"test"), CharacterCommandResult.Status.UNSUPPORTED, &"unknown_action", "history probe %d rejects unknown action" % i)
+	var history := runtime.get_history()
+	var last_probe := runtime.get_last_instance()
+	_check(history.size() == CharacterActionRuntime.MAX_HISTORY and CharacterActionRuntime.MAX_HISTORY == 24, "runtime history caps at 24 instances")
+	_check(last_probe != null and last_probe.request.action_id == StringName("not_an_action_%d" % (batch - 1)) and history[history.size() - 1] == last_probe, "most recent instance remains at history tail")
+	_check(history[0].request.action_id == StringName("not_an_action_%d" % (batch - CharacterActionRuntime.MAX_HISTORY)), "oldest retained instance matches sliding window")
+	_check(runtime.get_instance(history[0].request.request_id) == history[0] and runtime.get_instance(last_probe.request.request_id) == last_probe and runtime.get_instance(last_probe.request.request_id - CharacterActionRuntime.MAX_HISTORY) == null, "evicted request ids are no longer retrievable")
+	await _reset_player()
+	ui.call("_show_tab", &"movement")
+	await _wait_process(3)
+	_section_done()
+
 func _test_jump_animation() -> void:
 	_section("Jump anticipation, airborne progression, landing absorption and gait coordination")
 	# --- Pure deterministic pose layer ---
@@ -4256,7 +4951,7 @@ func _test_selector_and_mobile_ux() -> void:
 	var compact_close := _ui_find("ButtonCollapsePanelCompact") as Button
 	var tab_flow := _ui_find("TabButtons") as GridContainer
 	var result_banner := _ui_find("ResultBanner") as Label
-	_check(compact_row != null and compact_row.visible and category_option != null and category_option.item_count == CharacterPlaygroundUI.TAB_IDS.size(), "Compact mode shows a category dropdown containing all seven tabs")
+	_check(compact_row != null and compact_row.visible and category_option != null and category_option.item_count == CharacterPlaygroundUI.TAB_IDS.size(), "Compact mode shows a category dropdown containing all eight tabs")
 	_check(category_option != null and category_option.custom_minimum_size.y >= 48.0 and compact_close != null and compact_close.custom_minimum_size.y >= 48.0, "Compact category and close controls meet 48dp touch targets")
 	_check(tab_flow != null and not tab_flow.visible and result_banner != null and not result_banner.visible, "Compact mode hides the tab grid and result banner to preserve scroll room")
 	_check(ui.get_panel().get_theme_stylebox("panel").content_margin_top <= 8.0 and (_ui_find("TopBar") as Control).get_theme_stylebox("panel").content_margin_top <= 4.0, "Compact mode tightens panel/top-bar padding")

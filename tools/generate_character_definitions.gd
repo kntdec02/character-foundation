@@ -5,16 +5,106 @@ extends SceneTree
 ##   godot --headless --path . --script res://tools/generate_character_definitions.gd
 
 const OUTPUT_DIR: String = "res://data/characters/"
+const ACTION_LIBRARY_PATH: String = "res://data/actions/universal_actions.tres"
 
 
 func _init() -> void:
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(OUTPUT_DIR))
-	var rosalie := _build_rosalie_definition()
-	var scout := _build_scout_definition()
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path("res://data/actions/"))
+	var actions := _build_universal_action_library()
+	var action_validation := actions.validate()
+	print("VALIDATE actions: %s - %s" % [action_validation.reason, action_validation.message])
+	var actions_result := ResourceSaver.save(actions, ACTION_LIBRARY_PATH) if action_validation.is_ok() else ERR_INVALID_DATA
+	var loaded_library := ResourceLoader.load(ACTION_LIBRARY_PATH, "", ResourceLoader.CACHE_MODE_REPLACE) as CharacterActionLibrary if actions_result == OK else null
+	var rosalie := _build_rosalie_definition(loaded_library)
+	var scout := _build_scout_definition(loaded_library)
 	var rosalie_result := _save_definition(rosalie, "rosalie_blackwood.tres")
 	var scout_result := _save_definition(scout, "scout_mannequin.tres")
-	print("DEFINITIONS rosalie=%s scout=%s" % [rosalie_result, scout_result])
-	quit(0 if rosalie_result == OK and scout_result == OK else 1)
+	print("DEFINITIONS actions=%s rosalie=%s scout=%s" % [actions_result, rosalie_result, scout_result])
+	quit(0 if actions_result == OK and rosalie_result == OK and scout_result == OK else 1)
+
+
+func _controller_step(command: StringName, extra: Dictionary = {}) -> Dictionary:
+	var step := {"kind": "controller", "command": String(command)}
+	for key in extra:
+		step[key] = extra[key]
+	return step
+
+
+func _pose_step(roles: Dictionary, duration: float, blend_in: float, blend_out: float) -> Dictionary:
+	return {"kind": "pose", "roles": roles, "duration": duration, "blend_in": blend_in, "blend_out": blend_out}
+
+
+func _action(action_id: StringName, display_name: String, category: StringName, priority: int,
+		description: String, steps: Array[Dictionary], extra: Dictionary = {}) -> CharacterActionDefinition:
+	var action := CharacterActionDefinition.new()
+	action.action_id = action_id
+	action.display_name = display_name
+	action.category = category
+	action.priority = priority
+	action.description = description
+	action.steps = steps
+	for key in extra:
+		action.set(key, extra[key])
+	return action
+
+
+func _build_universal_action_library() -> CharacterActionLibrary:
+	## Character-agnostic high-level actions. Characters declare which of these
+	## ids they support and their own movement capabilities; the runtime maps
+	## semantic roles/controller commands onto each rig.
+	var library := CharacterActionLibrary.new()
+	library.library_id = &"universal_actions"
+	library.display_name = "Universal Actions"
+	var actions: Array[CharacterActionDefinition] = [
+		_action(&"jump", "Jump", &"locomotion", 20,
+			"Launch a grounded jump through the controller.",
+			[_controller_step(&"jump")],
+			{"requires_capability": &"can_jump", "requires_grounded": true}),
+		_action(&"dash", "Dash", &"locomotion", 25,
+			"Burst forward at dash speed for the configured duration. Committed once launched.",
+			[_controller_step(&"dash", {"direction": Vector3(0, 0, 1), "await": "dash_complete"})],
+			{"requires_capability": &"can_dash", "interruptible": false, "cancelable": false}),
+		_action(&"walk_forward", "Walk Forward", &"locomotion", 15,
+			"Walk a bounded distance toward the current facing direction using local MoveTo.",
+			[_controller_step(&"move_to", {"direction": Vector3(0, 0, 1), "distance_param": "distance", "speed_param": "speed", "await": "move_to_complete"})],
+			{
+				"requires_capability": &"can_move_to",
+				"requires_grounded": true,
+				"parameters": {
+					"distance": {"type": "float", "default": 2.0, "min": 0.25, "max": 5.0},
+					"speed": {"type": "float", "default": 1.4, "min": 0.4, "max": 2.4},
+				},
+			}),
+		_action(&"wave", "Wave", &"gesture", 10,
+			"Raise the right arm in a friendly wave using semantic bone roles.",
+			[_pose_step({
+				&"upper_arm_right": Vector3(0, 0, -80),
+				&"lower_arm_right": Vector3(-55, 0, 0),
+				&"head": Vector3(0, 12, 0),
+			}, 1.1, 0.18, 0.2)],
+			{"cancelable": true, "interruptible": true}),
+		_action(&"nod", "Nod", &"gesture", 5,
+			"Small acknowledging head and neck nod.",
+			[_pose_step({&"head": Vector3(18, 0, 0), &"neck": Vector3(8, 0, 0)}, 0.55, 0.12, 0.16)]),
+		_action(&"bow", "Bow", &"emote", 8,
+			"Grounded idle bow bending at the waist and ribcage with a level head.",
+			[_pose_step({
+				&"ribcage": Vector3(24, 0, 0),
+				&"waist": Vector3(16, 0, 0),
+				&"head": Vector3(-12, 0, 0),
+			}, 1.0, 0.18, 0.22)],
+			{"requires_grounded": true, "requires_idle": true}),
+		_action(&"present_pose", "Present Pose", &"emote", 12,
+			"Open both arms outward with a slight head tilt to present the character. Declared only where the character opts in.",
+			[_pose_step({
+				&"upper_arm_left": Vector3(0, 0, 35),
+				&"upper_arm_right": Vector3(0, 0, -35),
+				&"head": Vector3(0, -10, 0),
+			}, 1.0, 0.2, 0.24)]),
+	]
+	library.actions = actions
+	return library
 
 
 func _save_definition(definition: CharacterDefinition, file_name: String) -> Error:
@@ -52,7 +142,7 @@ func _hinge(role: StringName, axis: Vector3, min_deg: float, max_deg: float, max
 	return profile
 
 
-func _build_rosalie_definition() -> CharacterDefinition:
+func _build_rosalie_definition(library: CharacterActionLibrary = null) -> CharacterDefinition:
 	var definition := CharacterDefinition.new()
 	definition.schema_version = CharacterDefinition.SCHEMA_VERSION
 	definition.character_id = &"rosalie_blackwood"
@@ -125,10 +215,14 @@ func _build_rosalie_definition() -> CharacterDefinition:
 	definition.run_cycle_speed_scale = 2.15
 	definition.sprint_cycle_speed_scale = 2.6
 	definition.min_cycle_speed_scale = 0.65
+	definition.action_library_path = ACTION_LIBRARY_PATH
+	definition.action_library = library
+	var supported: Array[StringName] = [&"jump", &"dash", &"walk_forward", &"wave", &"nod", &"bow", &"present_pose"]
+	definition.supported_actions = supported
 	return definition
 
 
-func _build_scout_definition() -> CharacterDefinition:
+func _build_scout_definition(library: CharacterActionLibrary = null) -> CharacterDefinition:
 	var definition := CharacterDefinition.new()
 	definition.schema_version = CharacterDefinition.SCHEMA_VERSION
 	definition.character_id = &"scout_mannequin"
@@ -214,4 +308,8 @@ func _build_scout_definition() -> CharacterDefinition:
 	definition.run_cycle_speed_scale = 2.15
 	definition.sprint_cycle_speed_scale = 2.6
 	definition.min_cycle_speed_scale = 0.65
+	definition.action_library_path = ACTION_LIBRARY_PATH
+	definition.action_library = library
+	var supported: Array[StringName] = [&"jump", &"dash", &"walk_forward", &"wave", &"nod", &"bow"]
+	definition.supported_actions = supported
 	return definition

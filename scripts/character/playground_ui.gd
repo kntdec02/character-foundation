@@ -8,10 +8,10 @@ extends CanvasLayer
 ## isolated from taps on panels/buttons.
 ##
 ## Layout: slim top bar (inspection toggle, reset, hide UI) + a closable
-## right-hand drawer with seven collapsible categories (Movement, Camera,
-## Body & Pose, Customize, Model, Graphics, Diagnostics). Technical state/raw
-## output lives only in Diagnostics. Safe-area insets are applied to all HUD
-## rects.
+## right-hand drawer with eight collapsible categories (Movement, Actions,
+## Camera, Body & Pose, Customize, Model, Graphics, Diagnostics). Technical
+## state/raw output lives only in Diagnostics. Safe-area insets are applied to
+## all HUD rects.
 ##
 ## Scrollable content uses custom pointer arbitration in _input(): a touch or
 ## drag anywhere in the panel content scrolls with natural inertia, while
@@ -22,9 +22,10 @@ extends CanvasLayer
 ## consumed before CharacterTouchControls, so they cannot move the character
 ## or rotate the camera.
 
-const TAB_IDS: Array[StringName] = [&"movement", &"camera", &"body_pose", &"customize", &"model", &"graphics", &"diagnostics"]
+const TAB_IDS: Array[StringName] = [&"movement", &"actions", &"camera", &"body_pose", &"customize", &"model", &"graphics", &"diagnostics"]
 const TAB_LABELS := {
 	&"movement": "Movement",
+	&"actions": "Actions",
 	&"camera": "Camera",
 	&"body_pose": "Body & Pose",
 	&"customize": "Customize",
@@ -128,6 +129,11 @@ var _rebuild_pending: bool = false
 # Movement
 var _movement_status: Label
 var _cap_checks: Dictionary = {}
+
+# Actions
+var _action_status: Label
+var _action_buttons: Dictionary = {}
+var _action_cancel_button: Button
 
 # Camera
 var _camera_status: Label
@@ -278,6 +284,9 @@ func _reset_ui_collections() -> void:
 	_tab_buttons.clear()
 	_sections.clear()
 	_cap_checks.clear()
+	_action_buttons.clear()
+	_action_status = null
+	_action_cancel_button = null
 	_camera_sliders.clear()
 	_camera_value_labels.clear()
 	_slot_options.clear()
@@ -735,6 +744,7 @@ func _build_theme_and_root() -> void:
 	_root.add_child(_show_button)
 
 	_build_movement_tab()
+	_build_actions_tab()
 	_build_camera_tab()
 	_build_body_pose_tab()
 	_build_customize_tab()
@@ -1156,6 +1166,93 @@ func _refresh_movement_tab() -> void:
 		"on" if cfg.can_move else "off", "on" if cfg.can_jump else "off", "on" if cfg.can_dash else "off",
 		"on" if cfg.can_move_to else "off", "on" if cfg.can_follow else "off",
 	]
+
+
+# ---------------------------------------------------------------------------
+# Actions tab
+# ---------------------------------------------------------------------------
+
+func _build_actions_tab() -> void:
+	var holder := _new_tab_holder(&"actions")
+	_action_status = _label("", "ActionStatus", 15, TEXT_COLOR)
+	holder.add_child(_action_status)
+	var library_section := _collapsible_section(holder, "Character actions", "actions_library", true)
+	_action_buttons.clear()
+	var runtime: CharacterActionRuntime = _player.get_action_runtime() if _player != null else null
+	var available: Array[CharacterActionDefinition] = []
+	if runtime != null:
+		available = runtime.get_available_actions()
+	if available.is_empty():
+		_note(library_section, "No high-level actions are available for this character. Check Diagnostics or the character's action declaration.")
+	else:
+		for action in available:
+			if action == null:
+				continue
+			var label := action.display_name if action.display_name != "" else String(action.action_id)
+			var row := _row(library_section)
+			var button := _make_button(row, label, "ButtonAction_%s" % String(action.action_id), Callable(self, "_on_action_pressed").bind(action.action_id))
+			button.tooltip_text = action.description
+			_action_buttons[action.action_id] = button
+	_action_cancel_button = _make_button(library_section, "Cancel Active Action", "ButtonCancelAction", Callable(self, "_on_cancel_action_pressed"))
+	var guide := _collapsible_section(holder, "About actions", "actions_guide", false)
+	_note(guide, "Actions run through the Action SDK: request, validation, physical execution, procedural pose presentation and observed outcome. Unsupported or blocked actions explain why they failed and leave the character unchanged. Teleport, reset and switching characters force an interruption; committed actions such as Dash may reject cancellation.")
+
+
+func _on_action_pressed(action_id: StringName) -> void:
+	if _player == null:
+		return
+	var runtime := _player.get_action_runtime()
+	if runtime == null:
+		return
+	_show_result(runtime.submit(action_id, {}, &"ui"))
+	_refresh_actions_tab()
+
+
+func _on_cancel_action_pressed() -> void:
+	if _player == null:
+		return
+	_show_result(_player.CancelAction())
+	_refresh_actions_tab()
+
+
+func _refresh_actions_tab() -> void:
+	if _action_status == null or _player == null:
+		return
+	var runtime := _player.get_action_runtime()
+	if runtime == null or not runtime.is_configured():
+		_action_status.text = "Actions unavailable: the character has no action runtime."
+		return
+	var snapshot := runtime.get_status_snapshot()
+	var lines: Array[String] = []
+	if bool(snapshot.get("library_valid", false)):
+		var available_ids: Array = snapshot.get("available_actions", [])
+		var names: Array[String] = []
+		for id in available_ids:
+			names.append(String(id))
+		lines.append("Action library: %s • %d available: %s" % [String(snapshot.get("library_id", "")), names.size(), ", ".join(names) if not names.is_empty() else "(none)"])
+	else:
+		lines.append("Action library unavailable: %s" % String(snapshot.get("library_error", "no library resource")))
+	var active: Dictionary = snapshot.get("active", {}) as Dictionary
+	if not active.is_empty():
+		var active_definition := runtime.get_action_definition(StringName(String(active.get("action_id", ""))))
+		var cancel_policy := "cancelable" if active_definition == null or active_definition.cancelable else "committed, cannot cancel"
+		lines.append("Active: %s (%s) • step %d/%d • %.2f s • pose %.0f%% • %s" % [
+			String(active.get("display_name", "")), String(active.get("state", "")),
+			int(active.get("step_index", 0)) + 1, maxi(1, int(active.get("steps_total", 0))),
+			float(active.get("elapsed_seconds", 0.0)), clampf(float(active.get("pose_weight", 0.0)), 0.0, 1.0) * 100.0,
+			cancel_policy,
+		])
+	else:
+		lines.append("Active: none")
+	var last: Dictionary = snapshot.get("last", {}) as Dictionary
+	if not last.is_empty():
+		lines.append("Last: %s -> %s (%s): %s" % [
+			String(last.get("action_id", "")), String(last.get("state", "")),
+			String(last.get("reason", "")), String(last.get("message", "")),
+		])
+	else:
+		lines.append("Last: none yet. Choose an action to request it.")
+	_action_status.text = "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------
@@ -2699,6 +2796,8 @@ func _refresh_active_tab() -> void:
 	match _active_tab:
 		&"movement":
 			_refresh_movement_tab()
+		&"actions":
+			_refresh_actions_tab()
 		&"camera":
 			_refresh_camera_tab()
 		&"body_pose":

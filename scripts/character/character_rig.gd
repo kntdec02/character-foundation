@@ -353,6 +353,22 @@ func SetProceduralJumpPose(role_rotations: Dictionary) -> void:
 	## Skeleton-space rotations keyed by CharacterDefinition semantic role.
 	## The jump animator supplies deterministic procedural poses; this maps
 	## them to each active skeleton's guard so Rosalie and Scout share one path.
+	var mapped := _resolve_procedural_role_rotations(role_rotations)
+	for guard in _guards:
+		guard.set_procedural_rotations(mapped)
+
+
+func SetProceduralActionPose(role_rotations: Dictionary) -> void:
+	## High-level Action SDK pose layer. Same semantic-role mapping as the
+	## jump overlay but stored in a separate guard layer, so jump/landing
+	## presentation and action gestures can coexist and final guardrails clamp
+	## the composed pose.
+	var mapped := _resolve_procedural_role_rotations(role_rotations)
+	for guard in _guards:
+		guard.set_action_rotations(mapped)
+
+
+func _resolve_procedural_role_rotations(role_rotations: Dictionary) -> Dictionary:
 	_ensure_setup()
 	var mapped: Dictionary = {}
 	if _definition != null:
@@ -372,8 +388,8 @@ func SetProceduralJumpPose(role_rotations: Dictionary) -> void:
 			if profile != null and profile.mode == JointProfile.Mode.HINGE and _primary != null:
 				# Hinge joints must rotate around their authored rest-local hinge
 				# axis (Rosalie's arm/leg rest frames are not axis-aligned). The
-				# jump producer supplies signed rotations around skeleton +X;
-				# elbows use negative X for flexion while hinge limits are positive.
+				# producers supply signed rotations around skeleton +X; elbows
+				# use negative X for flexion while hinge limits are positive.
 				var angle_x := JointProfile.signed_angle_about(q, Vector3.RIGHT)
 				var hinge_angle := -angle_x if (role_name == &"lower_arm_left" or role_name == &"lower_arm_right") else angle_x
 				var bone_idx := _primary.find_bone(String(bone_name))
@@ -384,8 +400,7 @@ func SetProceduralJumpPose(role_rotations: Dictionary) -> void:
 					if rest_global_q.is_finite() and local_hinge.is_finite():
 						q = (rest_global_q * local_hinge * rest_global_q.inverse()).normalized()
 			mapped[StringName(String(bone_name))] = q
-	for guard in _guards:
-		guard.set_procedural_rotations(mapped)
+	return mapped
 
 
 func ClearProceduralJumpPose(reset_guard_speed_history: bool = false) -> void:
@@ -395,11 +410,28 @@ func ClearProceduralJumpPose(reset_guard_speed_history: bool = false) -> void:
 			guard.reset_guard_speed_history()
 
 
+func ClearProceduralActionPose(reset_guard_speed_history: bool = false) -> void:
+	for guard in _guards:
+		guard.clear_action_rotations()
+		if reset_guard_speed_history:
+			guard.reset_guard_speed_history()
+
+
 func GetProceduralJumpPoseBones() -> Array[String]:
 	var names: Array[String] = []
 	if _guards.is_empty():
 		return names
 	for key in _guards[0].get_procedural_rotations():
+		names.append(String(key))
+	names.sort()
+	return names
+
+
+func GetProceduralActionPoseBones() -> Array[String]:
+	var names: Array[String] = []
+	if _guards.is_empty():
+		return names
+	for key in _guards[0].get_action_rotations():
 		names.append(String(key))
 	names.sort()
 	return names
@@ -965,6 +997,7 @@ func ResetPose() -> CharacterCommandResult:
 	for guard in _guards:
 		guard.clear_manual_deltas()
 		guard.clear_procedural_rotations()
+		guard.clear_action_rotations()
 		guard.clear_chains()
 		guard.reset_runtime_state()
 	_manual_foot_targets.clear()

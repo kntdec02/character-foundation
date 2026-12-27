@@ -17,6 +17,11 @@ var manual_rotations: Dictionary = {}  # StringName bone_name -> Quaternion delt
 ## Skeleton-space procedural rotations (jump/landing lifecycle) applied after
 ## manual deltas and before guardrails. Weighted by the producer already.
 var procedural_rotations: Dictionary = {}  # StringName bone_name -> Quaternion
+## Skeleton-space high-level Action SDK pose rotations applied after jump
+## procedural rotations and before guardrails. Pre-clamped by the same joint
+## profiles, final guardrails remain authoritative. Independent of the jump
+## layer so locomotion/jump presentation and action gestures can compose.
+var action_rotations: Dictionary = {}  # StringName bone_name -> Quaternion
 ## Detached IK foot controls (Rosalie Foot.* parented under Root, not Shin):
 ## foot bone -> {"root": thigh bone, "mid": shin bone}. The foot control is
 ## carried rigidly by the procedural leg rotation so its mesh follows the shin.
@@ -216,6 +221,7 @@ func _process_modification_with_delta(delta: float) -> void:
 	_apply_chains(skeleton, delta)
 	_apply_manual_deltas(skeleton)
 	_apply_procedural_rotations(skeleton)
+	_apply_action_rotations(skeleton)
 	_apply_guardrails(skeleton, delta)
 
 
@@ -511,6 +517,33 @@ func get_procedural_rotations() -> Dictionary:
 	return procedural_rotations.duplicate()
 
 
+func set_action_rotations(rotations: Dictionary) -> void:
+	action_rotations = _sanitized_rotation_layer(rotations)
+
+
+func clear_action_rotations() -> void:
+	action_rotations.clear()
+
+
+func get_action_rotations() -> Dictionary:
+	return action_rotations.duplicate()
+
+
+static func _sanitized_rotation_layer(rotations: Dictionary) -> Dictionary:
+	var result: Dictionary = {}
+	for key in rotations:
+		var q: Variant = rotations[key]
+		if not (q is Quaternion):
+			continue
+		var quat := q as Quaternion
+		if not quat.is_finite():
+			continue
+		var normalized := quat.normalized()
+		if absf(normalized.dot(Quaternion.IDENTITY)) < 0.999999:
+			result[StringName(String(key))] = normalized
+	return result
+
+
 func set_procedural_attachments(attachments: Dictionary) -> void:
 	procedural_attachments = {}
 	for key in attachments:
@@ -550,17 +583,23 @@ func _effective_global_rotation(skeleton: Skeleton3D, idx: int, cache: Dictionar
 
 
 func _apply_procedural_rotations(skeleton: Skeleton3D) -> void:
-	if procedural_rotations.is_empty():
-		return
+	_apply_rotation_layer(skeleton, _resolve_rotation_indices(skeleton, procedural_rotations))
+
+
+func _apply_action_rotations(skeleton: Skeleton3D) -> void:
+	_apply_rotation_layer(skeleton, _resolve_rotation_indices(skeleton, action_rotations))
+
+
+static func _resolve_rotation_indices(skeleton: Skeleton3D, source: Dictionary) -> Dictionary:
 	# Resolve requested skeleton-space (character rest frame) rotations into bone
 	# indices. These are converted to rest-local joint deltas below, matching
 	# manual SetJointPose semantics and hinge guardrail axes.
 	var rotations: Dictionary = {}
-	for bone_name in procedural_rotations:
+	for bone_name in source:
 		var idx := skeleton.find_bone(String(bone_name))
 		if idx < 0:
 			continue
-		var q: Variant = procedural_rotations[bone_name]
+		var q: Variant = source[bone_name]
 		if not (q is Quaternion):
 			continue
 		var quat := q as Quaternion
@@ -570,6 +609,10 @@ func _apply_procedural_rotations(skeleton: Skeleton3D) -> void:
 		if absf(quat.dot(Quaternion.IDENTITY)) >= 0.999999:
 			continue
 		rotations[idx] = quat
+	return rotations
+
+
+func _apply_rotation_layer(skeleton: Skeleton3D, rotations: Dictionary) -> void:
 	if rotations.is_empty():
 		return
 	# Resolve point-attached IK foot controls whose bones are not descendants of
