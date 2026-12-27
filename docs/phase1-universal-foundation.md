@@ -1,5 +1,10 @@
 # Phase 1 — Universal Character Foundation Delivery
 
+**Subsequent delivery:** the first Phase 2 Action SDK slice is implemented in
+`4067ff0`, with per-character action declarations on this foundation.
+See [Phase 2 Action SDK](phase2-action-sdk.md) for architecture, verified APK,
+limitations and device acceptance. This document retains the Phase 1 record.
+
 Date: 2026-12-26. Branch: `feature/character-foundation`.
 Engine: Godot `4.7.2.stable.official.ed1daf0bf` (headless host).
 

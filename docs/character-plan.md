@@ -4,6 +4,39 @@ Baseline facts are in `docs/character-audit.md`. This plan keeps Rosalie's
 authored assets and legacy scripts intact, adds a reusable runtime layer, and
 records honest fallbacks where the source art has no data.
 
+**Current increment (2026-12-27):** [Phase 2 Action SDK](phase2-action-sdk.md),
+build `4067ff0`, continues the universal foundation from `5dd2fcc`. The original
+five phase headings below are historical; the current Phase 2 boundary is the
+Action SDK and its later consumers.
+
+The SDK adds a layer above `CharacterController`: request -> validation ->
+controller execution / guarded pose presentation -> terminal outcome. Data
+libraries and each character's supported-action declaration select behavior.
+One active timeline uses priority/interruption policy; locomotion, collision,
+balance and the final `PoseGuardModifier` remain authoritative. The evaluated
+pose order now includes jump/landing rotations, then independent action
+rotations, before final guardrails.
+
+Delivery evidence: hosted [run 52057558071](https://github.com/kntdec02/character-foundation/actions/runs/52057558071)
+passed **2,289 checks / 16 sentinels**, project checks **50/50**, persistence,
+smoke/legacy tests and APK checks **16/16**. Downloaded artifact
+[17954024970](https://github.com/kntdec02/character-foundation/actions/runs/52057558071/artifacts/17954024970)
+contains the **49,777,086-byte** `1.5.0-phase2` / code 5 ARM64 APK, SHA-256
+`69c65c3fa117c130040350fb368e3adf9eba922048290100e6d4c0fd1a4a242f`.
+
+Development findings: Scout tests must await Scout's active guards rather than
+disabled Rosalie modifiers; clean pose-isolation checks must wait out the
+existing post-teleport landing overlay. Both test issues were corrected before
+the passing runs. Request/validation/controller/animation/outcome contracts,
+source locations and remaining lifecycle limitations are documented in the
+delivery record. Jump completion means launch acceptance, and gesture
+completion means the pose timeline ended, rather than exact pose achievement.
+
+Next dependencies: Action SDK consumers such as AI choreography, then validated
+customization packages, modular clothing, downloadable packs and world
+generation. These remain future work. Physical-device visual/touch/FPS/thermal
+acceptance also remains open; use the Action SDK device checklist.
+
 ## Architecture
 
 ```

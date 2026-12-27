@@ -16,7 +16,8 @@ and controller.
 > opaque depth-correct materials, content-drag scrolling and Model & Clothing
 > visibility controls. The pre-Phase 2 refinement adds coordinated procedural
 > jump/landing animation, a visible Rosalie/Scout selector with live switching
-> and a compact small-landscape mobile layout. The diagnostic Mode 5 was
+> and a compact small-landscape mobile layout. The first Phase 2 slice adds a
+> data-authored Action SDK and an Actions tab for Rosalie and Scout. The diagnostic Mode 5 was
 > confirmed on Android; the integrated build still requires physical
 > visual/touch verification. Combat and authored run/jump/dash/landing clips
 > are still not included.
@@ -45,7 +46,7 @@ manual morph layer in `scripts/FaceAnimator.gd`.
   posing and appearance stations, obstacle wall, ramp/platform, restricted
   zone, look target, improved background/lighting contrast, a visible
   Rosalie/Scout character selector bar, a touch-first collapsible control
-  drawer with seven categories (Movement, Camera, Body & Pose, Customize,
+  drawer with eight categories (Movement, Actions, Camera, Body & Pose, Customize,
   Model, Graphics, Diagnostics), a clean Inspection mode with independent
   zoom/orbit and exit controls, and a toggleable debug overlay kept out of
   normal gameplay tabs.
@@ -122,9 +123,15 @@ manual morph layer in `scripts/FaceAnimator.gd`.
   LOD handoffs use equal ranges with zero margins and no overlap: LOW high/low
   `2.2/2.2 m`, MEDIUM `4.5/4.5 m`, HIGH `7.0/7.0 m`, eliminating the previous
   `4.5–5.0 m` co-located high/low overlap.
+- **Action SDK** — data-authored action definitions/libraries, typed parameters,
+  capability/precondition validation, priority and cancellation policies,
+  explicit lifecycle/stage outcomes and a separate guarded pose layer.
+  Rosalie exposes seven actions and Scout six through the Actions tab;
+  teleport/reset and character switching interrupt active timelines.
+  See [the Action SDK contract and limitations](docs/phase2-action-sdk.md).
 - **Documentation and tests** — see `docs/character-audit.md` and
   `docs/character-plan.md`; the automated suite is
-   `tests/test_character_foundation.gd` (1,978 checks, 15 sentinel sections)
+   `tests/test_character_foundation.gd` (2,289 checks, 16 sentinel sections)
   plus player/playground smoke tests. Assets and provenance are documented
   there; Configura was assessed remotely and not vendored. The primitive test
   ribbons are original MIT-licensed project assets.
@@ -134,7 +141,7 @@ manual morph layer in `scripts/FaceAnimator.gd`.
   `tests/test_character_foundation.gd`, `tests/smoke_player.gd`,
   `tests/smoke_playground.gd` and the legacy `scenes/demo.tscn` smoke run,
   checks logs for runtime errors and completion sentinels (including the exact
-   1,978-check count and 15/15 sections), verifies restart persistence in three
+   2,289-check count and 16/16 sections), verifies restart persistence in three
    separate processes, builds a signed debug
   APK, validates its signature/manifest/ARM64 payload, and uploads the
   `test-reports` and `rosalie-character-foundation-android-debug` artifacts.
@@ -146,15 +153,38 @@ manual morph layer in `scripts/FaceAnimator.gd`.
 
 ### Phase 1 universal character foundation
 
-Data-authored `CharacterDefinition` resources now drive Rosalie Blackwood and a second, legitimately generated 25-bone Scout mannequin with different proportions, names and clips. The same controller, rig, guardrails, landing/balance, jump and locomotion code serves both; `CharacterSwitcher` activates one complete character stack at a time. Landing recovery, gait/step/coyote support, opt-in diagnostics, procedural jump/landing, live selector switching and compact mobile layout are covered by the 1,978-check / 15-section suite. See [Phase 1 universal foundation delivery](docs/phase1-universal-foundation.md) for the foundation record and [Pre-Phase 2 refinement](docs/pre-phase2-mobile-refinement.md) for this round's jump, selector, mobile UX and verification details.
+Data-authored `CharacterDefinition` resources drive Rosalie Blackwood and a second, generated 25-bone Scout mannequin with different proportions, names and clips. The same controller, rig, guardrails, landing/balance, jump and locomotion code serves both; `CharacterSwitcher` activates one complete character stack at a time. See [Phase 1 universal foundation delivery](docs/phase1-universal-foundation.md) and [Pre-Phase 2 refinement](docs/pre-phase2-mobile-refinement.md) for their historical verification records.
+
+### Phase 2 — first Action SDK slice
+
+Build `4067ff0` adds `RequestAction`, `CancelAction`, action lifecycle signals,
+bounded history and data-authored controller/pose/wait timelines. Physical
+execution uses the existing controller; semantic pose requests pass through
+the final anatomical guardrails. Jump completion reports launch acceptance;
+dash completion reports elapsed duration; gestures report timeline completion.
+The Actions tab exposes default requests and outcomes on both characters.
+The full suite now passes **2,289 checks / 16 sections**.
+API details, remaining roadmap and physical-device checklist:
+[Phase 2 Action SDK delivery](docs/phase2-action-sdk.md).
 
 ### Android build
 
-Latest integrated delivery: see [Pre-Phase 2 mobile refinement, hosted CI record and device checklist](docs/pre-phase2-mobile-refinement.md).
-The Mode 5 and Phase 2 links below are historical builds.
+Latest integrated delivery: [Phase 2 Action SDK, hosted CI record and device checklist](docs/phase2-action-sdk.md).
+Older delivery records below retain their historical version numbers; the
+older anatomical-guardrails “Phase 2” is a different milestone.
 
-- **Current Android identity:** `1.4.0-prephase2` / version code `4` for the
-  pre-Phase 2 refinement build on feature branch `feature/character-foundation`.
+- **Current Android identity:** `1.5.0-phase2` / version code `5` for the
+  Action SDK build on branch `feature/character-foundation`.
+- **Action SDK CI green run (commit `4067ff0`):**
+  [52057558071](https://github.com/kntdec02/character-foundation/actions/runs/52057558071)
+  passed project checks **50/50**, foundation checks **2,289 / 0 failures**
+  with **16/16 sentinels**, import, persistence, smoke/legacy tests, signed
+  export and APK checks **16/16**.
+  [Download ARM64 debug APK artifact](https://github.com/kntdec02/character-foundation/actions/runs/52057558071/artifacts/17954024970)
+  (GitHub sign-in required; expires 2027-01-26). APK: **49,777,086 bytes**,
+  SHA-256 `69c65c3fa117c130040350fb368e3adf9eba922048290100e6d4c0fd1a4a242f`.
+  Downloaded bytes and artifact digest verified locally; hosted signature
+  verification passed v2/v3. Physical-device acceptance remains outstanding.
 - **Entry point:** `scenes/character_playground.tscn`; legacy `scenes/demo.tscn`
   is preserved and remains runnable.
 - **Preset:** `Android` in `export_presets.cfg`, debug APK, `arm64-v8a` only,

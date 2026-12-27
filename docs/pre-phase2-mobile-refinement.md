@@ -1,5 +1,11 @@
 # Pre-Phase 2 Jump, Character Selector and Mobile UX Refinement
 
+**Subsequent delivery:** [Phase 2 Action SDK](phase2-action-sdk.md), build
+`4067ff0`, adds an eighth Actions tab and shared high-level actions for Rosalie
+and Scout. Hosted run `52057558071` passed 2,289 checks / 16 sentinels and
+exported the verified `1.5.0-phase2` / code 5 ARM64 APK. The evidence and counts
+below remain the historical pre-Phase 2 record.
+
 Date: 2026-12-27. Branch: `feature/character-foundation`.
 Build commit: `6b04ee75b5cdebbcddda34461aebfd7980718ec1`.
 Engine: Godot `4.7.2.stable.official.ed1daf0bf` (headless host).
