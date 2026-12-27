@@ -7,6 +7,12 @@ This document records the Phase 1 implementation and its verification boundary.
 Earlier Mode 5 counts in `docs/mode5-mobile-delivery.md` and the historical
 sections of `docs/character-audit.md` are preserved as build history.
 
+> **Historical counts:** the 1,841-check / 13-sentinel Phase 1 results and
+> `1.3.0-phase1` APK below describe the Phase 1 delivery. The subsequent
+> pre-Phase 2 refinement extended the suite to 1,978 checks / 15 sentinels and
+> bumped the Android identity to `1.4.0-prephase2` (code 4); see
+> [pre-phase2-mobile-refinement.md](pre-phase2-mobile-refinement.md).
+
 ## Implemented foundation
 
 - **Data-authored character definitions.** `CharacterDefinition` is the single
@@ -152,3 +158,22 @@ both host and CI.
   `CI PROJECT CHECKS: 40/40 PASS`; `APK CHECKS: 16/16 PASS`.
 - **Host limitation remains:** this is a signed, manifest/ABI/payload-verified
   debug APK, not an on-device or GPU visual/touch/performance verification.
+
+
+## Post-Phase 1 — pre-Phase 2 refinement (2026-12-27)
+
+Before starting Phase 2, a focused refinement round added coordinated procedural
+jump/landing animation, a visible Rosalie/Scout selector with live switching and
+a compact small-landscape mobile layout. Build commit
+`6b04ee75b5cdebbcddda34461aebfd7980718ec1` uses Android identity
+`1.4.0-prephase2` / code 4 and a suite of **1,978 checks / 15 sentinel sections**.
+Hosted CI run
+[`52047661221`](https://github.com/kntdec02/character-foundation/actions/runs/52047661221)
+**passed** for that build (project 40/40, APK checks 16/16). Verified artifact
+[`17951570115`](https://github.com/kntdec02/character-foundation/actions/runs/52047661221/artifacts/17951570115)
+contains the 49,718,485-byte APK with SHA-256
+`09e6854ca65de1982eb66eb449707dd9aca38b68cbcb5078bb188d5231ee0755`
+(`1.4.0-prephase2`/code 4, `arm64-v8a`, valid v2/v3 ephemeral debug
+signatures). Limitations and the focused device checklist are in
+[pre-phase2-mobile-refinement.md](pre-phase2-mobile-refinement.md). The Phase 1
+numbers above remain historical and are not rewritten.

@@ -1,5 +1,10 @@
 # Integrated Mode 5 mobile delivery
 
+> Historical build record: this document covers the `1.2.0-mode5` delivery.
+> Later Phase 1 and pre-Phase 2 refinement changed test counts, Android version
+> and mobile layout; see [phase1-universal-foundation.md](phase1-universal-foundation.md)
+> and [pre-phase2-mobile-refinement.md](pre-phase2-mobile-refinement.md).
+
 Branch: `feature/character-foundation`. Built on foundation tip `7cc50dc`.
 Application ID: `com.kntdec02.characterfoundation`.
 Android version: `1.2.0-mode5`, version code `2` (incremented to identify this build).

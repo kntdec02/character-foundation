@@ -820,3 +820,45 @@ root-cause audit above. The full delivery record is
   headless dummy-renderer teardown warning from retaining a PackedScene on a
   runtime definition; definitions now use `visual_scene_path` loaded on demand
   and the warning is absent. The artifact is not an on-device/GPU test.
+
+## 9. Pre-Phase 2 jump, selector and mobile UX refinement (2026-12-27)
+
+Phase 1's functional foundation left three visible mobile gaps before Phase 2:
+Rosalie's jumps used an idle pose plus fallback locomotion, character switching
+had no in-playground UI, and small landscape screens had limited room for the
+drawer and character. This round addresses those without starting Phase 2 or
+changing Mode 5/Rosalie assets.
+
+- **Jump:** `CharacterJumpAnimator` supplies deterministic anticipation,
+  takeoff, ascent, apex, descent, landing flexion/absorption and recovery for
+  stationary/walk/run/sprint gaits and fall entry. `CharacterRig` maps semantic
+  roles into the existing guardrail pipeline (including detached Rosalie foot
+  controls); `PoseGuardModifier` pre-clamps procedural targets inside
+  `JointProfile` while final guardrails stay authoritative. Authored clips
+  remain intact with scaled overlay/fade continuity.
+- **Selection:** built-in `CharacterSwitcher` plus `CharacterSelectorBar`
+  exposes Rosalie and Scout with generated silhouette badges, names, active
+  state and `48–56 dp` touch targets. Switching preserves world position/yaw,
+  transfers active cameras/input/touch and rebuilds UI in place retaining tab,
+  UI mode and Rosalie customization values; Scout explains unavailable
+  appearance controls. Imported registrations appear automatically.
+- **Mobile layout:** selector sits below the top bar in portrait and left of
+  the drawer in landscape. Compact landscape (`height <= 400 px`) uses `52/54`
+  px bars, a drawer capped near `44%` width, `Category` dropdown + `Close`,
+  hidden tab grid/banner, safe-area containment and non-overlap with gameplay
+  controls; selector swipes are isolated from switching/camera/movement.
+- **Verification boundary:** local suite **PASS 1,978 checks, 0 failures,
+  15/15 sentinels**; smoke, isolated startup persistence, project checks 40/40,
+  headless import and legacy demo pass. Build commit
+  `6b04ee75b5cdebbcddda34461aebfd7980718ec1`, Android
+  `1.4.0-prephase2`/code 4. Hosted CI run
+  [`52047661221`](https://github.com/kntdec02/character-foundation/actions/runs/52047661221)
+  **passed** (project 40/40, APK checks 16/16). Verified artifact
+  [`17951570115`](https://github.com/kntdec02/character-foundation/actions/runs/52047661221/artifacts/17951570115):
+  APK 49,718,485 bytes, SHA-256
+  `09e6854ca65de1982eb66eb449707dd9aca38b68cbcb5078bb188d5231ee0755`,
+  `1.4.0-prephase2`/code 4, `arm64-v8a`, valid v2/v3 ephemeral debug
+  signatures. No physical Android/GPU is attached; jump visual feel, touch
+  ergonomics, compact layout, frame pacing and thermals remain unverified on
+  hardware. Full record and checklist:
+  [pre-phase2-mobile-refinement.md](pre-phase2-mobile-refinement.md).

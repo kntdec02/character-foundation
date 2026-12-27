@@ -375,3 +375,69 @@ verified with this APK, separately from the confirmed diagnostic Mode 5 test.
   on demand and the final run is warning-clean. Physical-device
   GPU/touch/FPS/thermal validation remains outstanding and is not claimed from
   headless host evidence.
+
+## Development diary — Pre-Phase 2 jump, selector and mobile UX refinement (2026-12-27)
+
+- Continued from the Phase 1 delivery on `feature/character-foundation`.
+  Preserved the Phase 1 boundary: `CharacterDefinition` remains the single
+  data-authored source, Mode 5 rendering and Rosalie's authored visuals are
+  unchanged, and no Phase 2 action SDK, AI choreography, importable
+  customization packages, modular clothing runtime, downloadable packs or
+  procedural worlds were started.
+- Added `CharacterJumpAnimator`, a deterministic lifecycle layer
+  (`anticipation -> takeoff -> ascent -> apex -> descent -> landing ->
+  recovery`) with distinct stationary/walk/run/sprint profiles, lead-leg
+  asymmetry, fall-only descent preparation, impact-scaled landing absorption
+  and recovery. `CharacterController.Jump()` starts anticipation on the launch
+  tick so responsiveness is not delayed.
+- Integrated the jump layer through `CharacterRig` and `PoseGuardModifier`:
+  semantic roles map to rest-local deltas and profile hinge axes, Rosalie's
+  detached `Foot.L`/`Foot.R` IK controls follow the legs, procedural targets
+  are pre-resolved inside the same `JointProfile` as final guardrails, and
+  forced idle/teleport clears the overlay and guard speed history. Rosalie uses
+  `Idle` + procedural pose; Scout keeps authored air/landing clips with a
+  `0.65` air overlay and `0.12 s` landing fade. Stationary/running Rosalie jumps
+  and Scout's authored jump pass with zero violations/clamps.
+- Replaced the hidden roster extension point with a built-in playground
+  `CharacterSwitcher` plus reusable visible `CharacterSelectorBar`: generated
+  silhouette badges, readable names/tooltips, active `●`/pressed highlight,
+  `48–56 dp` targets and automatic registration/unregistration updates.
+  Switching preserves position/facing, transfers camera/touch/input/debug
+  ownership and rebuilds the drawer in place while preserving active tab, UI
+  visibility and collapsed/expanded state. Rosalie customization values survive
+  switching; Scout displays a `CustomizeUnavailable` note and stale Rosalie
+  controls disappear.
+- Added selector-aware responsive layout and compact small-landscape mode
+  (`height <= 400 px`): slim top/inspection bars, capped drawer width near
+  `44%`, selector beside rather than over the drawer, `Category` dropdown and
+  `Close` at `48 dp` replacing the tab grid/result banner, tighter padding,
+  safe-area containment, non-overlap with touch controls and selector touch
+  blocking so swipes cannot switch characters, orbit or move the player.
+  Existing swipe-anywhere scroll/tap arbitration, slider isolation and
+  interruption cancellation remain intact.
+- Extended `tests/test_character_foundation.gd` with `_test_jump_animation` and
+  `_test_selector_and_mobile_ux`. Final local result:
+  **1,978 checks, 0 failures, 15/15 completion sentinels** (consecutive clean
+  runs); player/playground smoke tests, isolated startup
+  `write`/`read`/`invalid`, project verification `40/40`, headless editor
+  import and legacy 120-frame demo all pass. The final guardrail clamp test now
+  stops the landing overlay and synchronously clears procedural rotations so it
+  tests the final guardrail pass instead of the procedural pre-clamp.
+- Android identity bumps to `1.4.0-prephase2` / version code `4`. Pushed build
+  commit `6b04ee75b5cdebbcddda34461aebfd7980718ec1` and dispatched hosted CI run
+  [`52047661221`](https://github.com/kntdec02/character-foundation/actions/runs/52047661221),
+  which **passed** in about 1m54s: project checks 40/40, clean headless import,
+  1,978-check suite / 15 sentinels, startup `write`/`read`/`invalid`, smoke and
+  legacy demo logs, signed ARM64 export and APK verification 16/16. Verified
+  artifact [`17951570115`](https://github.com/kntdec02/character-foundation/actions/runs/52047661221/artifacts/17951570115)
+  contains `rosalie-character-foundation-arm64-debug.apk` (49,718,485 bytes,
+  SHA-256 `09e6854ca65de1982eb66eb449707dd9aca38b68cbcb5078bb188d5231ee0755`)
+  with version `1.4.0-prephase2`/code 4, min SDK 24/target 36, `arm64-v8a`
+  only and valid v2/v3 signatures using an ephemeral CI debug certificate; the
+  artifact zip is 48,862,891 bytes with SHA-256
+  `7192dcf5e9f6bfd24d60a0f41d66b42bff0e642a1b80b7bc5efa3d2f058a2cab`.
+- Physical-device verification is still outstanding: procedural jump visual
+  quality, selector/touch ergonomics, compact landscape layout, sustained FPS
+  and thermal behavior cannot be verified on this headless host. No on-device
+  improvement is claimed from headless evidence. Delivery record and focused
+  device checklist: [pre-phase2-mobile-refinement.md](pre-phase2-mobile-refinement.md).

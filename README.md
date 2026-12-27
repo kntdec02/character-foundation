@@ -14,10 +14,12 @@ and controller.
 > independent camera, touch controls, rig guardrails/IK, modular appearance,
 > performance tiers and automated tests. The integrated Mode 5 build adds
 > opaque depth-correct materials, content-drag scrolling and Model & Clothing
-> visibility controls. The diagnostic Mode 5 was confirmed on Android; the
-> integrated build still requires physical visual/touch verification.
-> Combat and authored run/jump/dash/landing clips are
-> still not included.
+> visibility controls. The pre-Phase 2 refinement adds coordinated procedural
+> jump/landing animation, a visible Rosalie/Scout selector with live switching
+> and a compact small-landscape mobile layout. The diagnostic Mode 5 was
+> confirmed on Android; the integrated build still requires physical
+> visual/touch verification. Combat and authored run/jump/dash/landing clips
+> are still not included.
 
 ---
 
@@ -41,11 +43,12 @@ manual morph layer in `scripts/FaceAnimator.gd`.
 - **Playground (default scene)** — `scenes/character_playground.tscn` includes
   a procedural test arena with labelled movement, slopes, obstacles, camera,
   posing and appearance stations, obstacle wall, ramp/platform, restricted
-  zone, look target, improved background/lighting contrast, a touch-first
-  collapsible control drawer with seven categories (Movement, Camera,
-  Body & Pose, Customize, Model, Graphics, Diagnostics), a clean Inspection mode
-  with independent zoom/orbit and exit controls, and a toggleable debug
-  overlay kept out of normal gameplay tabs.
+  zone, look target, improved background/lighting contrast, a visible
+  Rosalie/Scout character selector bar, a touch-first collapsible control
+  drawer with seven categories (Movement, Camera, Body & Pose, Customize,
+  Model, Graphics, Diagnostics), a clean Inspection mode with independent
+  zoom/orbit and exit controls, and a toggleable debug overlay kept out of
+  normal gameplay tabs.
 - **Movement and camera** — camera-relative walk/run/stop, jump, dash, facing,
   bounded straight-line `MoveTo` and optional `Follow`; typed
   `accepted`/`clamped`/`blocked`/`unsupported` results with stable reasons;
@@ -60,6 +63,28 @@ manual morph layer in `scripts/FaceAnimator.gd`.
   `0.8 m` to avoid showing clipped interior geometry. Validation rejects
   non-finite input and respects walls, slopes, restricted zones and capability
   flags. `Climb` is explicitly unsupported.
+- **Procedural jump and landing animation** — `CharacterJumpAnimator` adds a
+  deterministic anticipation, takeoff, ascent, apex, descent, landing-flexion
+  and recovery lifecycle for stationary, walk, run and sprint jumps, with
+  impact-scaled landing absorption and fall-entry preparation. `CharacterRig`
+  maps semantic roles to rest-local deltas (including Rosalie's detached IK
+  foot controls) and pre-resolves targets inside `JointProfile`; final
+  `PoseGuardModifier` guardrails stay authoritative. Rosalie keeps its `Idle`
+  fallback plus the procedural overlay; Scout keeps its authored air/landing
+  clips with a scaled `0.65` overlay and `0.12 s` landing fade.
+- **Character selector and compact mobile layout** — the playground owns a
+  built-in `CharacterSwitcher` (Rosalie active, Scout hidden/disabled) and a
+  visible `CharacterSelectorBar` with generated silhouette portrait badges,
+  readable names, unmistakable active highlighting and `48–56 dp` targets.
+  Switching preserves position/facing, transfers camera/touch/input ownership
+  and rebuilds the drawer in place while keeping the active tab and UI state;
+  Rosalie's customization values persist and Scout shows an explicit
+  `CustomizeUnavailable` note. Imported characters appear on registration.
+  Portrait puts the selector below the top bar; landscape puts it beside the
+  drawer. Small landscape (`height <= 400 px`) uses `52/54 px` bars, caps the
+  drawer near `44%` width, and replaces the tab grid/banner with a `Category`
+  dropdown plus `Close` while keeping the character visible and controls
+  non-overlapping and safe-area aware.
 - **Touch controls** — safe-area-aware left virtual stick, drag-to-orbit
   camera, two-finger pinch zoom and 48dp+ Jump/Dash/Run buttons with isolated
   touch indices. The stick uses radial deadzone `0.16`, release hysteresis
@@ -99,17 +124,17 @@ manual morph layer in `scripts/FaceAnimator.gd`.
   `4.5–5.0 m` co-located high/low overlap.
 - **Documentation and tests** — see `docs/character-audit.md` and
   `docs/character-plan.md`; the automated suite is
-   `tests/test_character_foundation.gd` (1,841 checks) plus player/playground
-  smoke tests. Assets and provenance are documented there; Configura was
-  assessed remotely and not vendored. The primitive test ribbons are original
-  MIT-licensed project assets.
+   `tests/test_character_foundation.gd` (1,978 checks, 15 sentinel sections)
+  plus player/playground smoke tests. Assets and provenance are documented
+  there; Configura was assessed remotely and not vendored. The primitive test
+  ribbons are original MIT-licensed project assets.
 - **CI/CD** — `.github/workflows/ci.yml` runs on GitHub-hosted Ubuntu with
   official Godot 4.7.2, matching export templates, Temurin JDK 17 and Android
   SDK platform 36/build-tools 36.1.0. It performs headless editor import, runs
   `tests/test_character_foundation.gd`, `tests/smoke_player.gd`,
   `tests/smoke_playground.gd` and the legacy `scenes/demo.tscn` smoke run,
   checks logs for runtime errors and completion sentinels (including the exact
-   1,841-check count and 13/13 sections), verifies restart persistence in three
+   1,978-check count and 15/15 sections), verifies restart persistence in three
    separate processes, builds a signed debug
   APK, validates its signature/manifest/ARM64 payload, and uploads the
   `test-reports` and `rosalie-character-foundation-android-debug` artifacts.
@@ -121,13 +146,15 @@ manual morph layer in `scripts/FaceAnimator.gd`.
 
 ### Phase 1 universal character foundation
 
-Data-authored `CharacterDefinition` resources now drive Rosalie Blackwood and a second, legitimately generated 25-bone Scout mannequin with different proportions, names and clips. The same controller, rig, guardrails, landing/balance and locomotion code serves both; `CharacterSwitcher` activates one complete character stack at a time. Landing recovery, gait/step/coyote support and opt-in diagnostics are covered by the 1,841-check suite. See [Phase 1 universal foundation delivery](docs/phase1-universal-foundation.md) for measured host results, APK/host limitations and Phase 2 boundaries.
+Data-authored `CharacterDefinition` resources now drive Rosalie Blackwood and a second, legitimately generated 25-bone Scout mannequin with different proportions, names and clips. The same controller, rig, guardrails, landing/balance, jump and locomotion code serves both; `CharacterSwitcher` activates one complete character stack at a time. Landing recovery, gait/step/coyote support, opt-in diagnostics, procedural jump/landing, live selector switching and compact mobile layout are covered by the 1,978-check / 15-section suite. See [Phase 1 universal foundation delivery](docs/phase1-universal-foundation.md) for the foundation record and [Pre-Phase 2 refinement](docs/pre-phase2-mobile-refinement.md) for this round's jump, selector, mobile UX and verification details.
 
 ### Android build
 
-Latest integrated delivery: see [Mode 5 delivery and device checklist](docs/mode5-mobile-delivery.md).
-The Phase 2 links below are historical builds.
+Latest integrated delivery: see [Pre-Phase 2 mobile refinement, hosted CI record and device checklist](docs/pre-phase2-mobile-refinement.md).
+The Mode 5 and Phase 2 links below are historical builds.
 
+- **Current Android identity:** `1.4.0-prephase2` / version code `4` for the
+  pre-Phase 2 refinement build on feature branch `feature/character-foundation`.
 - **Entry point:** `scenes/character_playground.tscn`; legacy `scenes/demo.tscn`
   is preserved and remains runnable.
 - **Preset:** `Android` in `export_presets.cfg`, debug APK, `arm64-v8a` only,
@@ -147,6 +174,31 @@ The Phase 2 links below are historical builds.
   in `docs/character-audit.md`.
 - **Export path:** `build/android/rosalie-character-foundation-arm64-debug.apk`
   (ignored by Git; use the workflow artifact).
+- **Pre-Phase 2 CI green run (commit `6b04ee7`):** [workflow run
+  52047661221](https://github.com/kntdec02/character-foundation/actions/runs/52047661221)
+  succeeded on `ubuntu-24.04` with Godot `4.7.2.stable.official.ed1daf0bf`
+  (all job steps green). It verified project configuration **40/40**, headless
+  editor import, foundation suite **1,978 checks / 0 failures** with **15/15
+  sentinels**, isolated startup `write`/`read`/`invalid`, player/playground
+  smoke tests (`SMOKE: PASS`), legacy `scenes/demo.tscn`, signed ARM64 export
+  and APK checks **16/16**.
+  - APK artifact: `rosalie-character-foundation-android-debug`
+    ([artifact 17951570115](https://github.com/kntdec02/character-foundation/actions/runs/52047661221/artifacts/17951570115),
+    zip 48,862,891 bytes, SHA-256
+    `7192dcf5e9f6bfd24d60a0f41d66b42bff0e642a1b80b7bc5efa3d2f058a2cab`,
+    expires 2027-01-26): APK
+    `rosalie-character-foundation-arm64-debug.apk`, **49,718,485 bytes
+    (47.41 MiB)**, SHA-256
+    `09e6854ca65de1982eb66eb449707dd9aca38b68cbcb5078bb188d5231ee0755`.
+    Verified package `com.kntdec02.characterfoundation`, version
+    `1.4.0-prephase2` (code 4), min SDK 24, target SDK 36, only
+    `arm64-v8a`, valid APK Signature Scheme v2/v3 with the ephemeral CI debug
+    certificate (`CN=Godot`, certificate SHA-256
+    `0344c5c93c1c61654ecbb46bede1c6a8e544a59e8c6ec542d2e95c703d6534d3`).
+  - Test reports:
+    ([artifact 17950039752](https://github.com/kntdec02/character-foundation/actions/runs/52047661221/artifacts/17950039752),
+    zip 14,039 bytes, expires 2027-01-10). Full record and focused device
+    checklist: [pre-phase2-mobile-refinement.md](docs/pre-phase2-mobile-refinement.md).
 - **Phase 2 CI green run (commit `65e58e6`):** [workflow run
   51797558320](https://github.com/kntdec02/character-foundation/actions/runs/51797558320)
   succeeded on `ubuntu-24.04` with Godot `4.7.2.stable.official.ed1daf0bf`.
@@ -192,13 +244,16 @@ The Phase 2 links below are historical builds.
 ### Known limitations
 
 - No run/jump/dash/landing animation clips exist upstream; `Walk` with faster
-  bounded playback and `Idle` are explicit fallbacks. No assets were invented.
+  bounded playback and `Idle` are explicit fallbacks. Rosalie's jumps now layer
+  deterministic procedural pose changes over that fallback, but they are not
+  authored animation clips. No assets were invented.
 - A first physical Android playtest confirmed the APK launches and renders
   the playground, and exposed movement/camera direction mapping, cloth
   backface rendering, touch reliability/state cancellation and mobile UI
   density defects. Subsequent physical diagnostic testing confirmed Mode 5
-  (opaque no-ALPHA plus outlines). The integrated Mode 5 build is covered by
-  automated checks, but **its physical acceptance test remains pending**. Visual cloth rendering
+  (opaque no-ALPHA plus outlines). Jump readability, selector ergonomics and
+  compact-landscape layout for the pre-Phase 2 build are covered by automated
+  headless checks, but **physical acceptance remains pending**. Visual cloth rendering
   under Mobile/Vulkan, touch feel/deadzone tuning, live IK appearance,
   launcher/themed-icon behavior, real FPS/draw calls/memory/thermal behavior
   and multi-resolution device layout still require the
@@ -503,8 +558,11 @@ distributed under the license in the root `LICENSE` file.
 
 ## Phase 2 Physical Android Retest Checklist
 
-Automated headless checks cannot validate GPU output or finger feel. After
-installing the Phase 2 CI artifact on an ARM64 Android 10+ device, verify:
+Automated headless checks cannot validate GPU output or finger feel. For the
+current pre-Phase 2 build, start with the focused jump, selector and compact
+layout checklist in
+[pre-phase2-mobile-refinement.md](docs/pre-phase2-mobile-refinement.md#pre-phase-2-device-acceptance-checklist).
+After installing any CI artifact on an ARM64 Android 10+ device, also verify:
 
 1. **Install/launch:** APK installs and launches into the playground; check
    logcat for Godot/Vulkan/shader errors before judging visuals.
